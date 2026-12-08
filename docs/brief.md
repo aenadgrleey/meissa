@@ -10,6 +10,16 @@
 - Memory exists, but as a derived view. Repeatable things live in the facts database. Summaries are generated from many facts at a point in time instead of persistently editing one memory note, which is more concrete and more accurate.
 - First audience is builders, so bring-your-own-key and self-hosting are acceptable. Payment validation is deferred.
 
+### Stack: Rust core
+
+- **Rust** for the shared core (facts log, schema validation, rules, projections), the server and the Telegram bot (one self-hostable binary), and the future DSL compiler.
+- **Kotlin Multiplatform + Compose** for the client. It reaches the core through UniFFI bindings, so rules and nudges run on device offline.
+- **TypeScript** only as the mini-app SDK while mini-apps run in WebView.
+- **Fact schemas** use JSON Schema as the canonical format; Rust, Kotlin and TS types are generated from it. No single language owns the schemas.
+- Why Rust: the local-first logic has to run on device and on the server, and the planned DSL compiler (AST, IR, static checks) fits Rust well. The same compiler built to WASM gives a browser playground for pack authors. The mini-app runtime can later embed QuickJS in the core (`rquickjs`) for both platforms at once. PowerSync's SQLite core is also Rust.
+- Costs accepted: three languages for a solo developer, a thinner LLM SDK story than TS (call the HTTP API directly), and slower iteration on the first bot.
+- Open boundary: hot-path UI slots must evaluate synchronously inside composition, and a per-node FFI call from Compose is risky. Likely split: compile and validate in Rust, ship compact IR to the device, and either interpret it with a small Kotlin interpreter or have the core return a whole view tree per evaluation. Decide before stage 7.
+
 ## Original brief
 
 ### Owner
