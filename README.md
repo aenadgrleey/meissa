@@ -1,6 +1,6 @@
-# Sherlock
+# Meissa
 
-<img src="assets/icon.png" width="96" alt="Sherlock icon: a bent briar pipe">
+<img src="assets/icon.png" width="96" alt="Meissa icon: a bent briar pipe">
 
 A local-first, proactive personal assistant. You talk to it in chat, it turns what you say into facts, and it nudges you by comparing those facts against a plan.
 

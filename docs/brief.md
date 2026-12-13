@@ -1,8 +1,8 @@
-# Sherlock product brief
+# Meissa product brief
 
 ## Decisions since the original brief (2026-12-08)
 
-- Codename: Sherlock.
+- Codename: Meissa.
 - Direction: my tool first, product if it earns it. Built in public with the community.
 - Fully open source. Possible later monetization through a hosted deploy. License to be chosen before the first outside contribution.
 - English-first community.
@@ -19,6 +19,33 @@
 - Why Rust: the local-first logic has to run on device and on the server, and the planned DSL compiler (AST, IR, static checks) fits Rust well. The same compiler built to WASM gives a browser playground for pack authors. The mini-app runtime can later embed QuickJS in the core (`rquickjs`) for both platforms at once. PowerSync's SQLite core is also Rust.
 - Costs accepted: three languages for a solo developer, a thinner LLM SDK story than TS (call the HTTP API directly), and slower iteration on the first bot.
 - Open boundary: hot-path UI slots must evaluate synchronously inside composition, and a per-node FFI call from Compose is risky. Likely split: compile and validate in Rust, ship compact IR to the device, and either interpret it with a small Kotlin interpreter or have the core return a whole view tree per evaluation. Decide before stage 7.
+
+### Sync and chat streaming (2026-12-08)
+
+- **PowerSync** carries all durable state: facts, chat messages, run status. Self-hosted PowerSync Service Open Edition (Apache-2.0) replicates from Postgres.
+- **SSE** from our server carries live LLM tokens. Tokens never go through sync: rewriting a row per delta grows payloads quadratically and multiplies WAL and bucket operations.
+- Mobile uses the **PowerSync Kotlin SDK**, which owns the device SQLite. The Rust core on device therefore has no IO: Kotlin passes facts in and gets projections, rules and nudges back through UniFFI.
+- The server writes Postgres directly. It needs no PowerSync SDK; the PowerSync Rust SDK (beta since 2026-09-29, v0.1.0) is a client SDK, useful for desktop, CLI and a headless benchmark client.
+- Chat turn flow:
+  1. Client inserts the user message locally; a watch query shows it instantly, offline too.
+  2. The upload queue calls our write endpoint, which stores the message and creates a `run` row with a pre-assigned assistant message id. A unique constraint on the user message id makes upload retries safe.
+  3. The `run` row (`streaming` / `done` / `failed`) syncs down. Any device seeing `streaming` attaches to `GET /runs/{id}/stream`.
+  4. The server buffers deltas per run and supports resume via `Last-Event-ID`.
+  5. On finish, one transaction writes the final assistant message, the extracted facts and `run.status = done`.
+  6. The UI renders the synced row when it exists, else the stream buffer. Same id, so no duplicate or flicker; keep the buffer until the row lands.
+- Invariant: the stream is a preview, the log is the truth. If the stream dies, the answer still arrives through sync.
+- Fast user edits: every local op lands in the upload queue; the write endpoint applies the latest version instead of replaying each keystroke.
+- Open: end-to-end PowerSync latency has no official figure. Measure write-to-visible p50/p95 before relying on it.
+
+### Agent harness: one SQL tool (2026-12-09)
+
+- Follow the Freehand result (Microsoft, arXiv 2612.02442): one general tool, a short prompt, a context the model manages itself. Preset tools and workflows held frontier models back there.
+- The agent gets one tool, `sql`, and a short prompt describing the database: the `facts` table, that it is append-only, and that fact schemas and mini-apps are stored as rows too.
+- No views, no query parser, no per-type tools. The model reads schemas, history and summaries by querying for them, which fits "a log, not a diary": we don't preload history into the prompt.
+- Safety lives in Postgres: the agent role has `SELECT` and `INSERT` on `facts` and nothing else, so append-only is enforced by grants. RLS by user (with `WITH CHECK` on inserts), a role that is not the table owner and has no `BYPASSRLS`, `statement_timeout`, capped result size.
+- Mini-apps are a delivery format: an easier way for the model to show or save something for the user. The model writes them like any other row; no compiler pipeline up front.
+- Device: the database only holds the user's own data. Hand-built mini-apps run SQL directly; PowerSync Kotlin `watch` finds dependencies via `EXPLAIN` root pages (checked in `InternalDatabaseImpl.kt`, default throttle 30 ms).
+- Risks: Freehand's gains were measured on frontier models and its benchmark accounting is disputed; the paper reports that preset workflows help weaker models, which matters for bring-your-own-key users on cheap models. Fact data is not schema-validated on insert unless we add a check later.
 
 ## Original brief
 

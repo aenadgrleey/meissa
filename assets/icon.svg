@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <radialGradient id="paper" cx="50%" cy="46%" r="80%">
+      <stop offset="0%" stop-color="#fbf8f1"/>
+      <stop offset="100%" stop-color="#ece5d6"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="1024" height="1024" fill="url(#paper)"/>
+
+  <!-- bold asymmetric golden star, even coverage -->
+  <polygon points="512,512 495.4,487.2 510.3,165.1" fill="#a86a00"/>
+  <polygon points="512,512 510.3,165.1 527.9,486.8" fill="#6b3f00"/>
+  <polygon points="512,512 511.1,482.4 685.3,184.2" fill="#7c4c00"/>
+  <polygon points="512,512 685.3,184.2 536.6,495.6" fill="#b27304"/>
+  <polygon points="512,512 522.1,482.1 871.9,227.9" fill="#c8860a"/>
+  <polygon points="512,512 871.9,227.9 543.5,509.9" fill="#945c00"/>
+  <polygon points="512,512 546.4,498.9 832.0,562.2" fill="#6b3f00"/>
+  <polygon points="512,512 832.0,562.2 541.7,533.8" fill="#a86a00"/>
+  <polygon points="512,512 550.6,508.1 927.8,666.1" fill="#b27304"/>
+  <polygon points="512,512 927.8,666.1 539.4,539.4" fill="#7c4c00"/>
+  <polygon points="512,512 535.4,527.6 727.7,898.6" fill="#945c00"/>
+  <polygon points="512,512 727.7,898.6 513.7,540.1" fill="#c8860a"/>
+  <polygon points="512,512 522.6,547.4 462.5,890.0" fill="#a86a00"/>
+  <polygon points="512,512 462.5,890.0 491.7,542.8" fill="#6b3f00"/>
+  <polygon points="512,512 517.4,541.2 365.6,892.7" fill="#7c4c00"/>
+  <polygon points="512,512 365.6,892.7 488.3,529.9" fill="#b27304"/>
+  <polygon points="512,512 499.5,538.1 102.3,738.7" fill="#c8860a"/>
+  <polygon points="512,512 102.3,738.7 483.2,508.6" fill="#945c00"/>
+  <polygon points="512,512 470.3,531.2 181.5,505.0" fill="#6b3f00"/>
+  <polygon points="512,512 181.5,505.0 472.1,489.3" fill="#a86a00"/>
+  <polygon points="512,512 480.8,520.4 69.7,349.6" fill="#b27304"/>
+  <polygon points="512,512 69.7,349.6 493.9,485.3" fill="#7c4c00"/>
+  <polygon points="512,512 477.1,495.5 260.7,125.5" fill="#945c00"/>
+  <polygon points="512,512 260.7,125.5 511.7,473.4" fill="#c8860a"/>
+  <circle cx="512" cy="512" r="50" fill="#e0a112"/>
+  <circle cx="512" cy="512" r="28" fill="#f7cf5a"/>
+  <circle cx="520" cy="503" r="13" fill="#fff0b8"/>
+</svg>
