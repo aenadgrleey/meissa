@@ -20,4 +20,4 @@ Idea stage. See [docs/brief.md](docs/brief.md) for the original product brief.
 
 ## License
 
-Open source. License to be chosen before the first outside contribution.
+Apache-2.0. See [LICENSE](LICENSE).
