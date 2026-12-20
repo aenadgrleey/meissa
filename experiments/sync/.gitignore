@@ -1,7 +1,0 @@
-target/
-build/
-.gradle/
-.kotlin/
-data/
-*.db
-*.db-*

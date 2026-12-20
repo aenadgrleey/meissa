@@ -153,7 +153,7 @@ The prototype still stores plaintext. Encryption comes before anyone else uses M
 Each one has a pass condition written before it starts.
 
 1. **A dialog end to end.** A phone and a Machine on `meissa-dev`. Pass: a message shows up on the other device within one second at p95, 200 offline messages sync with no duplicates, nothing is deleted after a day offline, and the first deploy reaches the database.
-   First run (two desktop clients, Rust SDK and Kotlin SDK, see `experiments/sync/`): p50 about 205 ms, p95 243 to 342 ms in three of four runs, one run with a 5.7 s stall of unknown cause. Offline test passed in both directions. PowerSync Cloud reached the IPv6-only database host. Not yet checked: a day offline, a real phone.
+   Confirmed on desktop. First run (two desktop clients, Rust SDK and Kotlin SDK, through an axum stand-in for the Server API): p50 about 205 ms, p95 243 to 342 ms in three of four runs, one run with a 5.7 s stall of unknown cause. Offline test passed in both directions. PowerSync Cloud reached the IPv6-only database host. Not yet checked: a day offline, a real phone. The code was removed after the run, along with its table and sync stream on `meissa-dev`. It is in git history at commit `9c54ae3`, `experiments/sync/`.
 2. **Same-computer attach.** A desktop or terminal Remote connects to a Machine over a local socket. Pass: it shows the dialog live from the Machine's copy, and its messages sync like any other.
 3. **Machine on the Rust SDK.** The Machine keeps its copy with the PowerSync Rust SDK. Pass: one run reads the dialog from the local copy, writes the answer, and the answer shows up on a Remote.
 
