@@ -4,6 +4,7 @@ Background research and earlier ideas behind the [Intent](architecture.md#intent
 
 ## Contents
 
+- [Effects of `code` as state machines](#effects-of-code-as-state-machines)
 - [Packs](#packs)
 - [Generated UI with OpenUI](#generated-ui-with-openui)
 - [Data model ideas](#data-model-ideas)
@@ -13,6 +14,27 @@ Background research and earlier ideas behind the [Intent](architecture.md#intent
 - [Agent harness](#agent-harness)
 - [The first mini-app plan](#the-first-mini-app-plan)
 - [Alternatives considered](#alternatives-considered)
+
+## Effects of `code` as state machines
+
+Idea, 2026-12-20. Relates to the safety part of the first slice in [priorities.md](priorities.md).
+
+The agent's code does nothing to the world directly. Every side effect goes through our SDK: read the database, write a record, call a host, run a command, start an agent session. That makes SDK calls the complete list of what the code can do, and lets us record and reason about them.
+
+- **Record every run.** Each SDK call is logged with its arguments, so a run is a trace of effects. Runs and the agent's state can be rebuilt from traces.
+- **Dry run before approval.** Run the code against a mock SDK that answers with recorded or fake data and records the calls. The trace is the summary the user approves: "reads threads, writes 1 record, calls api.example.com 3 times".
+- **Count before running.** A function that calls the SDK in a loop: how many times will it fire? A dry run gives the count for this input. In general it cannot be computed (the halting problem), so either bound loops (a step budget, or a language with bounded loops such as Starlark) or approve a limit, not an exact number.
+- **Approval as a state machine.** Describe what is allowed as a finite automaton over SDK calls: which calls, in which order, how many times. The runtime checks every live call against the automaton and stops the code on the first call it does not accept. Approval then means accepting an automaton, and enforcement is a runtime monitor, without a full OS sandbox.
+- **Agent state the same way.** A run moves through states (planning, reading, waiting for approval, writing, done or failed). If those states are explicit, run records (`run_started`, `run_finished`, `run_failed`) and timeouts follow from the automaton instead of being designed by hand.
+
+Shell: the code gets no free terminal. Shell commands go through the SDK too, as one `bash` call, so they appear in the trace like any other effect. Every `bash` call is reviewed by a second model before it runs, because a shell command cannot be checked against the automaton the way a typed SDK call can.
+
+Open:
+
+- A dry run with fake data can take a different path than the real run. The live monitor is what keeps the real run inside the approval.
+- How to show an automaton to a person on a phone in one readable sentence.
+
+References to read: runtime verification (monitors built from automata or temporal logic), effect systems, CaMeL from Google DeepMind (separates the code a model writes from the untrusted data it handles, and tracks data flow), Starlark's deterministic, bounded execution.
 
 ## Packs
 

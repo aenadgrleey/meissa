@@ -33,34 +33,36 @@ Every Machine and every Remote keeps its own SQLite copy of the user's dialogs, 
 
 One exception. A Remote on the same computer as a Machine does not keep a second copy. It connects to the Machine over a local socket and reads and writes through it, live queries included. Rule: one copy per computer.
 
-Signing in is pairing. A new Remote logs in as the same user and receives the same dialogs.
+Signing in plus receiving the key is pairing. A new Remote logs in as the same user, gets the key from a device that has it, and receives the same dialogs.
 
 ## Stack
 
-- **Rust** for the shared core (log, schema checks, rules, views), the Machine and the Server. Rules and nudges run on device offline through UniFFI bindings.
-- **Kotlin and Compose** for the Android Remote. The PowerSync Kotlin SDK owns the device SQLite, so the Rust core on the phone does no IO: Kotlin passes records in and gets views and nudges back.
+- **Rust** for the Machine and the Server.
+- **Kotlin and Compose** for the Android Remote. The PowerSync Kotlin SDK owns the device SQLite. Whether shared logic reaches the phone as Rust through UniFFI or as shared SQL is open, see [priorities.md](priorities.md).
 - **Swift and SwiftUI** for iOS, later. Whether KMP keeps a role once shared logic lives in Rust is open.
-- **JSON Schema** is the source format for record types. Rust, Kotlin and Swift types are generated from it.
+- **JSON Schema** is the source format for record types. Whether code is generated from it is open, see [priorities.md](priorities.md).
 - **PowerSync** for sync, Postgres on the Server.
 
 ## Decided rules
 
 **Remotes only add.** A Remote never edits anything in place. It only writes new records, such as a message. The record appears on screen at once and uploads when the network is back, so the app works offline and without any Machine running.
 
+**The Machine is almost always on.** It runs on your own computer, because a personal agent works with your own files and tools instead of a copy of them. When the computer sleeps, the Machine is unavailable and its dialogs wait. Keeping it available is the user's choice, not something we hide.
+
 **Each dialog belongs to one Machine.** The dialog stores its `machine_id`, and only that Machine answers. Machines are not interchangeable (a laptop and a home server have different files and tools), and one owner means two Machines never race for the same message. If the owner is off, new messages wait and the Remote says so. Moving a dialog to another Machine is left for later.
 
-**Nothing is edited, everything is appended.** Dialogs, messages and run status are records in an append-only log. A correction is a new record.
+**Nothing is edited, everything is appended.** Dialogs, messages and run status are records in an append-only log. A correction is a new record. A run's state is a series of records (`run_started`, then `run_finished` or `run_failed`), never an updated row. Inside a dialog, records are ordered by `server_seq`, not by device clocks.
 
-**Tokens are not data.** While the agent answers, the text streams to the Remote over SSE. Only the finished answer is written to the log. Writing every token through sync would rewrite a row per token and multiply sync traffic. If the stream breaks, the answer still arrives through sync.
+**The answer arrives in chunks.** While the agent answers, it appends an `answer_chunk` record about every 500 ms. The Remote's view joins the chunks into one message. This stays append-only and needs no second channel next to sync. Experiment 1 measured about 200 ms from write to the other device at p50, so chunks feel live. SSE is added only if this turns out too slow. Old chunks can be compacted later.
 
 ## How a message travels
 
 1. The user types on the phone. The phone writes the message into its copy and shows it.
 2. The message uploads to the Server and syncs to every device of the user.
-3. The Machine that owns the dialog sees it and writes a run record (`streaming`) with the id the answer will get. Retrying the upload is safe because the message id is unique.
-4. The Machine sends the tokens to the Server. Every Remote that sees a `streaming` run opens `GET /runs/{id}/stream` on the Server and shows the live text. Devices never talk directly, so the stream goes through the Server too. A dropped stream resumes with `Last-Event-ID`.
-5. At the end the Machine writes the answer and sets the run to `done` (or `failed`) in one go, and it syncs to every device.
-6. The Remote shows the synced answer once it arrives, and the stream text until then. The id is the same, so nothing duplicates or flickers.
+3. The Machine that owns the dialog sees it and appends `run_started`.
+4. While it works, it appends `answer_chunk` records. Every device shows the answer growing.
+5. At the end it appends `run_finished`, or `run_failed` on error.
+6. If the Machine dies mid-run, no finishing record comes. After a timeout the Remote shows the run as stopped. (Timeout value is open.)
 
 ## Where data lives
 
@@ -95,7 +97,7 @@ C4Component
 
 A record has `id` (UUIDv7, made on the device), `author_id`, `type`, `data` (JSON) and `created_at`. A message is a record of type `message`. There is no separate chat table.
 
-Records reach each device in a different order, and an offline phone can upload an old message late. Views must come out the same whatever the order, so a late record needs no rebuild.
+Records reach each device in a different order, and an offline phone can upload an old message late. Views must come out the same whatever the order, so a late record needs no rebuild. How the agent treats a late message (one written before its last answer) is open.
 
 ## Sync today and later
 
@@ -108,21 +110,50 @@ PowerSync does the sync for now. It is a stopgap. Later we want sync to be optio
 - Upload is one statement: insert the record, skip it if the id already exists. Sending twice is harmless.
 - Cleanup is our policy, not a timer. The user's own data is always subscribed, so PowerSync never deletes it by age.
 
-## What this costs
+## Repository layout
 
-Dialogs now sit in the Server's Postgres, not only on the user's devices. For the prototype this is fine: it is the owner's own project and own data. Before anyone else uses Meissa, either self-host the Server at home, or encrypt `data` with a key only the user's devices have, so the Server stores ciphertext.
+```
+contracts/
+  records/        JSON Schema of record types
+  server-api/     OpenAPI of the Server
+core/             Rust, shared by every part
+machine/          Rust, the agent
+server/           Rust backend, supabase/, powersync/
+remote/
+  android/        Kotlin, Compose
+experiments/
+docs/
+```
+
+Every boundary between parts has a contract in `contracts/`. Whether code is generated from contracts, and how `core` reaches the Remote, is open (see [priorities.md](priorities.md)). Cargo workspace at the root, Gradle inside `remote/`.
+
+Later: a desktop Remote in Rust on GPUI, in the same process as the Machine or next to it. Running in process needs no socket and no attach contract. Open: OpenUI has no GPUI runtime, so the desktop needs its own renderer.
+
+## The Server never reads user data
+
+Decided. `data` is encrypted on the device with a key only the user's devices have, and the Server stores ciphertext. Whoever needs to read data holds the key: the user's Machines and Remotes, or a hosted Machine if the user chooses one.
+
+What follows from it:
+
+- The Server checks only plain metadata on upload: `id`, `owner_id`, author, actor kind, `type`, `created_at`. It cannot validate the contents.
+- Sync can filter only on those plain columns.
+- Erasure on the Server means deleting ciphertext, which it can do without reading it.
+- Forks can use our Server safely. It sees nothing, so any client that speaks the Server contract can connect.
+- Signing in is no longer enough to pair a device: a new device also needs the key. Key transfer is open, see [priorities.md](priorities.md).
+
+The prototype still stores plaintext. Encryption comes before anyone else uses Meissa.
 
 ## Risks
 
-- An append-only log has no way to erase. Solve before any public release.
+- An append-only log has no way to erase. Being designed now, see [priorities.md](priorities.md).
 - The PowerSync Rust SDK is beta, and the Machine depends on it for its copy. If it breaks, the fallback is our own sync for the Machine, not Postgres access.
-- PowerSync Cloud may not reach Supabase's IPv6-only database host. Check at the first deploy.
 
 ## Experiments
 
 Each one has a pass condition written before it starts.
 
 1. **A dialog end to end.** A phone and a Machine on `meissa-dev`. Pass: a message shows up on the other device within one second at p95, 200 offline messages sync with no duplicates, nothing is deleted after a day offline, and the first deploy reaches the database.
+   First run (two desktop clients, Rust SDK and Kotlin SDK, see `experiments/sync/`): p50 about 205 ms, p95 243 to 342 ms in three of four runs, one run with a 5.7 s stall of unknown cause. Offline test passed in both directions. PowerSync Cloud reached the IPv6-only database host. Not yet checked: a day offline, a real phone.
 2. **Same-computer attach.** A desktop or terminal Remote connects to a Machine over a local socket. Pass: it shows the dialog live from the Machine's copy, and its messages sync like any other.
 3. **Machine on the Rust SDK.** The Machine keeps its copy with the PowerSync Rust SDK. Pass: one run reads the dialog from the local copy, writes the answer, and the answer shows up on a Remote.
 
