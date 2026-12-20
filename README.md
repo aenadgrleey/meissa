@@ -1,22 +1,43 @@
-# Meissa
+<p align="center">
+  <img src="assets/icon.png" width="112" alt="Meissa icon: a bent briar pipe">
+</p>
 
-<img src="assets/icon.png" width="96" alt="Meissa icon: a bent briar pipe">
+<h1 align="center">Meissa</h1>
 
-A local-first, proactive personal assistant. You talk to it in chat, it turns what you say into facts, and it nudges you by comparing those facts against a plan.
+<p align="center">
+  A small, proactive personal agent you shape yourself.<br>
+  It sees all your data, does the work, and shows you only as much as you need.
+</p>
 
-Built for one user first (the author), open source, English-first. It becomes a product only if it earns it.
+<p align="center">
+  <a href="docs/architecture.md">Architecture</a> ·
+  <a href="docs/glossary.md">Glossary</a> ·
+  <a href="docs/research.md">Research notes</a> ·
+  <a href="LICENSE">Apache-2.0</a>
+</p>
 
-## Core idea: a log, not a diary
+---
 
-- Every message becomes an append-only fact with a timestamp and its source text. The log is the source of truth.
-- Memory is a derived view: summaries generated at a point in time from many facts, citing the entries they came from. They are disposable and can be rebuilt.
-- Corrections are new facts that point at old ones. Nothing is edited in place.
-- Summaries are layered (day, week, month) to keep cost bounded, and every layer stays rebuildable from raw facts.
-- Better models upgrade old memory for free: re-summarize the same log.
+## Less app, more agent
 
-## Status
+Personal agents keep growing settings, panels, plugins and modes until they are hard to use. Meissa goes the other way: as little product as possible, and the agent does the rest.
 
-Idea stage. See [docs/brief.md](docs/brief.md) for the original product brief.
+- **Works with your subscriptions.** Bring your own key or AI subscription. You pay your provider directly, Meissa adds no markup.
+- **Mobile first.** The phone is the main way to use it. Everything else follows the phone.
+- **Always running.** The agent lives on your own computer and keeps working when you put the phone away.
+- **The agent does the work.** It has access to all your data and acts on it. You ask, it does. It also acts before you ask.
+- **The interface is built on demand.** There are no fixed screens beyond the chat. When you need to see or control something, the agent builds that view, as small or as detailed as you want: a chart in a reply, a tracker you keep, a button.
+- **Your own tools.** You and the agent build the things you use together, on your data. Nobody ships them to you.
+- **Proactive instead of crowded.** The agent knows what it can build, so it offers the right tool when it sees a pattern ("you log expenses often, want a tracker?"). That replaces menus full of features you might need one day.
+- **All your data in one place.** What you say in chat, what the tools record, and what the agent imports from other services land in one database. Messages are data like any other: the agent searches them the same way it reads a tracker. It keeps no separate memory note about you. The more it sees, the less you have to type.
+
+## How it is built
+
+Three parts. Details in [architecture.md](docs/architecture.md).
+
+- **Server**: our backend with Postgres. Devices sync through it.
+- **Machine**: the agent. Runs on your own computer and uses your AI provider. You can have several.
+- **Remote**: the app you look at. Phone, tablet, desktop or terminal. Keeps every dialog on the device and works offline.
 
 ## License
 
