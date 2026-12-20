@@ -32,7 +32,7 @@ Open: how the check works (static analysis, a declared-access header in the code
 In scope:
 
 - Android app: home screen with blocks, a thread, sending messages, the answer growing as chunks arrive, works offline.
-- Threads answered by the agent on your Machine through sync, with your own key.
+- Threads answered by the agent on your Machine through sync, with your own key or subscription. Decided 2026-12-20: the Machine supports subscriptions by driving the official agent binaries through their protocols, the way BB and T3 Code do (Claude Code with stream-json, Codex with `codex app-server`). Open: which adapter comes first, how built-in tools are turned off so `code` stays the only tool, and the providers' terms for this use.
 - Functions on the Machine with cron and new-record triggers; one of them produces the starter block.
 - The check and approval flow for `code`, with approval on the phone.
 - One native block type, a list (title, subtitle, link to a thread). OpenUI blocks come next.
@@ -52,14 +52,13 @@ Starting idea: a `redact` record that names the target record. Views hide the ta
 - Must work in any order: a `redact` can arrive before its target.
 - What happens to data already copied into other records (summaries, agent answers)?
 
-### Sync key
+### Auth and pairing
 
-The sync config sends a user the records where `author_id = auth.user_id()`. Two problems:
+Decided: owner and actor come from the token, see architecture. Proposal, not decided yet:
 
-- When a second person writes in a dialog, their records have their own `author_id` and never reach you.
-- The Machine signs in as the user, so the Server cannot tell a Machine record from a phone record. Nothing enforces "Remotes only add" or stops a phone from writing a `run_finished`.
-
-Starting idea: a separate `owner_id` as the sync key, `author_id` kept for attribution, and an actor kind (`remote` or `machine:<id>`) taken from the token, never from the client. Today this is one migration on an empty table. Later it is a migration of every device's copy.
+- The phone signs in through Supabase Auth and exchanges its session for a one-hour sync token at `POST /token`. The token carries `sub = owner_id`, `actor_kind` and `actor_id`.
+- `meissa pair` on the Machine makes an Ed25519 key and shows a QR code with the public key and a one-time code. The signed-in phone scans it and calls the Server, which binds the key to the owner and appends `machine_paired`. The Machine then gets sync tokens by signing a challenge. The same QR step can later carry the encryption key to a new device.
+- Run records: `run_started` names the last message it answers (`answers_up_to`, a `server_seq`). The Remote may write `run_cancel`, and the Machine answers with `run_cancelled`.
 
 ### Encryption keys
 

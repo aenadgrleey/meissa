@@ -53,7 +53,15 @@ Signing in plus receiving the key is pairing. A new Remote logs in as the same u
 
 **Nothing is edited, everything is appended.** Dialogs, messages and run status are records in an append-only log. A correction is a new record. A run's state is a series of records (`run_started`, then `run_finished` or `run_failed`), never an updated row. Inside a dialog, records are ordered by `server_seq`, not by device clocks.
 
-**The answer arrives in chunks.** While the agent answers, it appends an `answer_chunk` record about every 500 ms. The Remote's view joins the chunks into one message. This stays append-only and needs no second channel next to sync. Experiment 1 measured about 200 ms from write to the other device at p50, so chunks feel live. SSE is added only if this turns out too slow. Old chunks can be compacted later.
+**The answer arrives in chunks.** While the agent answers, it appends an `answer_chunk` record about every 500 ms. The Remote's view joins the chunks into one message. This stays append-only and needs no second channel next to sync. Experiment 1 measured about 200 ms from write to the other device at p50, so chunks feel live. SSE is added only if this turns out too slow.
+
+**A finished run ends with one `answer` record.** Decided 2026-12-20. At the end of a run the Machine appends `answer` with the full text, then `run_finished`. Views show `answer` when it exists and the joined chunks until then. This lets chunks be compacted away later without changing what any device shows.
+
+**Owner and actor come from the token.** Decided 2026-12-20. `owner_id` is the sync key, `author_id` stays for attribution. The Server sets `owner_id`, `actor_kind` (`remote`, `machine` or `server`) and `actor_id` from the token on every write and never takes them from the client. Each actor kind has an explicit list of record types it may write, with no wildcards such as `run_*`. Records of a run in a dialog may be written only by the Machine that owns the dialog.
+
+**Machine presence is events in the log.** Decided 2026-12-20. The Machine keeps one WebSocket open to the Server. The Server appends `machine_online` and `machine_offline` (reason `closed` or `timeout`) with `actor_kind = server` when that connection changes state, with a short delay so a flapping network does not flood the log. No heartbeat records, no timer on the Remote, and no mutable synced table for status, so the rule that sync moves only log records holds. PowerSync knows when clients connect, but only shows it in its dashboard logs, with no API or webhook, so it cannot be the source.
+
+**Only the log syncs.** Decided 2026-12-20. What the Server needs for itself, such as Machine public keys for checking tokens, lives in its own tables that are never synced. Facts users should see, such as a Machine being paired, go into the log as records.
 
 ## How a message travels
 
@@ -61,8 +69,8 @@ Signing in plus receiving the key is pairing. A new Remote logs in as the same u
 2. The message uploads to the Server and syncs to every device of the user.
 3. The Machine that owns the dialog sees it and appends `run_started`.
 4. While it works, it appends `answer_chunk` records. Every device shows the answer growing.
-5. At the end it appends `run_finished`, or `run_failed` on error.
-6. If the Machine dies mid-run, no finishing record comes. After a timeout the Remote shows the run as stopped. (Timeout value is open.)
+5. At the end it appends `answer` with the full text and `run_finished`, or `run_failed` on error.
+6. If the Machine dies or loses the network mid-run, its WebSocket to the Server drops and the Server appends `machine_offline`. A run with `run_started` before `machine_offline` (by `server_seq`) and no `run_finished` shows as interrupted on every device.
 
 ## Where data lives
 
@@ -72,7 +80,7 @@ Only the log is synced. What the Remote shows, like the dialog list, a dialog's 
 C4Component
   Container_Boundary(server, "Server") {
     ComponentDb(slog, "Log", "Postgres", "Dialogs, messages, runs")
-    Component(upload, "Upload", "Server API", "Checks the author, skips records it already has")
+    Component(append, "POST /append", "Server API", "Sets owner and actor from the token, checks the type, skips records it already has")
   }
   Container_Boundary(machine, "Machine copy") {
     ComponentDb(mlog, "Log", "SQLite, synced", "The user's records")
@@ -88,9 +96,9 @@ C4Component
   Rel(agent, mlog, "Appends")
   Rel(mlog, mviews, "Builds")
   Rel(rlog, rviews, "Builds")
-  Rel(mlog, upload, "Uploads")
-  Rel(rlog, upload, "Uploads")
-  Rel(upload, slog, "Inserts")
+  Rel(mlog, append, "Appends")
+  Rel(rlog, append, "Appends")
+  Rel(append, slog, "Inserts")
   Rel(slog, mlog, "Syncs")
   Rel(slog, rlog, "Syncs")
 ```
@@ -107,7 +115,7 @@ PowerSync does the sync for now. It is a stopgap. Later we want sync to be optio
 - PowerSync moves only log records. They are append-only with ids made on the device, so any other transport can deliver them.
 - Nothing PowerSync specific (bucket names, stream parameters, its client schema) shows up in record types, views or queries.
 - The Server numbers records in the order they arrive. PowerSync does not need this number. Our own sync later will: "send me the records after number N".
-- Upload is one statement: insert the record, skip it if the id already exists. Sending twice is harmless.
+- Writing is one Server API method, `POST /append` (name decided 2026-12-20): insert the records, skip any whose id already exists. Sending twice is harmless.
 - Cleanup is our policy, not a timer. The user's own data is always subscribed, so PowerSync never deletes it by age.
 
 ## Repository layout
@@ -135,7 +143,7 @@ Decided. `data` is encrypted on the device with a key only the user's devices ha
 
 What follows from it:
 
-- The Server checks only plain metadata on upload: `id`, `owner_id`, author, actor kind, `type`, `created_at`. It cannot validate the contents.
+- The Server checks only plain metadata on append: `id`, `owner_id`, author, actor kind, `type`, `created_at`. It cannot validate the contents.
 - Sync can filter only on those plain columns.
 - Erasure on the Server means deleting ciphertext, which it can do without reading it.
 - Forks can use our Server safely. It sees nothing, so any client that speaks the Server contract can connect.
