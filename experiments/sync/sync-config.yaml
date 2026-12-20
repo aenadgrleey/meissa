@@ -1,0 +1,9 @@
+# yaml-language-server: $schema=https://unpkg.com/@powersync/service-sync-rules@latest/schema/sync_config.json
+# Sync experiment only. Deploying this replaces the instance's sync config, see ../README.md.
+config:
+  edition: 3
+
+streams:
+  exp_sync_records:
+    auto_subscribe: true
+    query: SELECT * FROM exp_sync_records WHERE author_id = auth.user_id()
