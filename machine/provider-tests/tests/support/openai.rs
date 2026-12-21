@@ -1,19 +1,18 @@
-//! A real loopback HTTP connection with a scripted Responses stream.
-use axum::{
-    Json, Router,
-    body::Body,
-    extract::State,
-    http::{HeaderMap, StatusCode},
-    response::{IntoResponse, Response},
-    routing::{get, post},
-};
-use futures_util::{StreamExt, stream};
+//! Scripted Responses over real loopback WebSocket connections.
+use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use std::{
-    convert::Infallible,
-    sync::{Arc, Mutex},
+use std::sync::{Arc, Mutex};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    task::{JoinHandle, JoinSet},
 };
-use tokio::{net::TcpListener, task::JoinHandle};
+use tokio_tungstenite::{
+    accept_hdr_async,
+    tungstenite::{
+        Message,
+        handshake::server::{Request, Response},
+    },
+};
 
 type Requests = Arc<Mutex<Vec<Value>>>;
 
@@ -28,116 +27,140 @@ impl Server {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let requests = Requests::default();
-        let app = Router::new()
-            .route("/v1/models", get(models))
-            .route("/v1/responses", post(respond))
-            .with_state(requests.clone());
-        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let log = requests.clone();
+        let task = tokio::spawn(async move {
+            let mut peers = JoinSet::new();
+            loop {
+                tokio::select! {
+                    Ok((tcp,_))=listener.accept()=>{
+                        peers.spawn(serve(tcp,log.clone()));
+                    }
+                    Some(result)=peers.join_next()=>{result.unwrap();}
+                }
+            }
+        });
         Self {
             port,
             task,
             requests,
         }
     }
+
     pub fn requests(&self) -> Vec<Value> {
         self.requests.lock().unwrap().clone()
     }
 }
+
 impl Drop for Server {
     fn drop(&mut self) {
         self.task.abort();
     }
 }
 
-async fn models(headers: HeaderMap) -> Json<Value> {
-    assert_eq!(headers["authorization"], "Bearer fixture");
-    Json(json!({"models":[
-        {"visibility":"hidden","slug":"wrong"},
-        {"visibility":"list","slug":"fake"}
-    ]}))
+fn frame(body: Value) -> Message {
+    Message::text(body.to_string())
 }
 
-async fn respond(
-    State(log): State<Requests>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Response {
-    log.lock().unwrap().push(body.clone());
-    if headers["authorization"] != "Bearer fixture"
-        || body["stream"] != true
-        || body["store"] != false
-        || body["model"] != "fake"
-        || body.get("tools").is_some()
-    {
-        return StatusCode::BAD_REQUEST.into_response();
-    }
-    let input = body["input"].as_array().unwrap();
-    let prompt = input.last().unwrap()["content"].as_str().unwrap();
-    let text = match prompt {
-        "quota" => {
-            return (
-                StatusCode::TOO_MANY_REQUESTS,
-                Json(json!({"error":{
-                    "code":"subscription_sharing_usage_limit_exceeded", "resets_at":1820000000,
-                    "message":"private failure detail"
-                }})),
-            )
-                .into_response();
+async fn serve(tcp: TcpStream, log: Requests) {
+    let mut ws = accept_hdr_async(tcp, |req: &Request, res: Response| {
+        assert_eq!(req.uri().path(), "/v1/responses");
+        assert_eq!(req.headers()["authorization"], "Bearer fixture");
+        Ok(res)
+    })
+    .await
+    .unwrap();
+    let mut parent = None;
+    let mut last_input = String::new();
+    while let Some(Ok(Message::Text(text))) = ws.next().await {
+        let body: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(body["type"], "response.create");
+        assert_eq!(body["store"], false);
+        assert_eq!(body["model"], "fake");
+        for key in ["stream", "stream_id", "tools"] {
+            assert!(body.get(key).is_none());
         }
-        "throttle" => {
-            return (
-                StatusCode::TOO_MANY_REQUESTS,
-                [("retry-after", "7")],
-                Json(json!({"error":{"code":"rate_limit_exceeded","retry_after":40}})),
-            )
-                .into_response();
+        let n = {
+            let mut sent = log.lock().unwrap();
+            sent.push(body.clone());
+            sent.len()
+        };
+        let input = body["input"].as_array().unwrap();
+        let prompt = input.last().unwrap()["content"].as_str().unwrap();
+        let previous = body["previous_response_id"].as_str();
+        if previous.is_some() {
+            assert_eq!(previous, parent.as_deref());
         }
-        "http-error" => {
-            return (StatusCode::TOO_MANY_REQUESTS, "private failure detail").into_response();
+        let error = match prompt {
+            "limited" => Some(
+                json!({"type":"error","status":429,"error":{"message":"private failure detail"}}),
+            ),
+            "quota" => Some(
+                json!({"type":"error","status":429,"error":{"code":"subscription_sharing_usage_limit_exceeded","resets_at":1820000000,"message":"private failure detail"}}),
+            ),
+            "throttle" => {
+                Some(json!({"type":"error","error":{"code":"rate_limit_exceeded","retry_after":7}}))
+            }
+            "overflow" => Some(
+                json!({"type":"response.failed","response":{"error":{"code":"context_length_exceeded","message":"private failure detail"}}}),
+            ),
+            "missing-parent" if previous.is_some() => Some(missing_parent()),
+            "reject-twice" => Some(missing_parent()),
+            _ => None,
+        };
+        if let Some(e) = error {
+            if ws.send(frame(e)).await.is_err() {
+                break;
+            }
+            continue;
         }
-        "second"
-            if input.len() == 3
-                && input[0]["content"] == "first"
-                && input[1]["role"] == "assistant"
-                && input[1]["content"][0]["text"] == "привет" =>
-        {
+        let reply = if prompt == "second" {
+            assert_eq!(last_input, "first");
+            assert!(previous.is_some());
+            assert_eq!(input.len(), 1);
             "again"
+        } else {
+            "привет"
+        };
+        let (first, rest) = reply.split_at(reply.char_indices().nth(2).unwrap().0);
+        let delta = |s: &str| frame(json!({"type":"response.output_text.delta","delta":s}));
+        if ws.send(delta(first)).await.is_err() {
+            break;
         }
-        "second" => return StatusCode::CONFLICT.into_response(),
-        _ => "привет",
-    };
-    let split = text.char_indices().nth(2).unwrap().0;
-    let delta = |s: &str| {
-        format!(
-            "event: response.output_text.delta\r\ndata: {}\r\n\r\n",
-            json!({"type":"response.output_text.delta","delta":s})
-        )
-    };
-    let first = delta(&text[..split]);
-    let body = match prompt {
-        "stall" => Body::from_stream(
-            stream::once(async move { Ok::<_, Infallible>(first) }).chain(stream::pending()),
-        ),
-        "overflow" => Body::from(format!(
-            "data: {}\n\n",
-            json!({"type":"response.failed","response":{
-                "error":{"code":"context_length_exceeded","message":"private failure detail"}
-            }})
-        )),
-        "truncated" => Body::from(first),
-        "malformed" => Body::from(format!("{first}data: {{bad json}}\n\n")),
-        "failed" => Body::from(format!("{first}data: {{\"type\":\"response.failed\"}}\n\n")),
-        _ => {
-            let done = json!({"type":"response.completed","response":{"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":text}]}]}});
-            let wire = format!(": ping\n\n{first}{}data: {done}\n\n", delta(&text[split..]));
-            // Split inside a multibyte character, not just between SSE events.
-            let at = wire.find(text.chars().next().unwrap()).unwrap() + 1;
-            let (a, b) = wire.as_bytes().split_at(at);
-            Body::from_stream(stream::iter([
-                Ok::<_, Infallible>(a.to_vec()),
-                Ok(b.to_vec()),
-            ]))
+        match prompt {
+            "stall" => {
+                let _ = ws.next().await;
+                return;
+            }
+            "truncated" => return,
+            "malformed" => {
+                let _ = ws.send(Message::text("{bad json}")).await;
+                return;
+            }
+            "failed" => {
+                let _ = ws.send(frame(json!({"type":"response.failed"}))).await;
+                return;
+            }
+            "late-rejection" => {
+                let _ = ws.send(frame(missing_parent())).await;
+                continue;
+            }
+            _ => {}
         }
-    };
-    ([("content-type", "text/event-stream")], body).into_response()
+        let id = format!("resp_{n}");
+        let done = frame(
+            json!({"type":"response.completed","response":{"id":id,"output":[
+                {"type":"reasoning","encrypted_content":"opaque","summary":[]},
+                {"type":"message","role":"assistant","content":[{"type":"output_text","text":reply}]}
+            ]}}),
+        );
+        if ws.send(delta(rest)).await.is_err() || ws.send(done).await.is_err() {
+            break;
+        }
+        parent = Some(id);
+        last_input = prompt.to_string();
+    }
+}
+
+fn missing_parent() -> Value {
+    json!({"type":"error","error":{"code":"previous_response_not_found"}})
 }

@@ -1,14 +1,16 @@
+//! Text-only OpenAI Responses over WebSocket. Each provider owns a bounded pool.
 mod error;
+mod websocket;
 use dialog_segment::ProviderError;
 pub use error::classify_openai;
-use meissa_openai_auth as auth;
+pub use websocket::Provider;
 
 use anyhow::{Context, Result, bail, ensure};
+use dialog_segment::Provider as _;
 use dialog_segment::{
     DialogSegment, DialogSegmentId, Event, EventLog, Message, OpenSegment, OpenedSegment,
     async_trait,
 };
-use reqwest::Client;
 use serde_json::{Value, json};
 use std::{
     sync::{Arc, Mutex},
@@ -18,139 +20,22 @@ use tokio::sync::watch;
 
 const TIMEOUT: Duration = Duration::from_secs(120);
 
-async fn token() -> Result<String> {
-    // The original Keychain helper uses blocking reqwest. Keep it off Tokio workers.
-    tokio::task::spawn_blocking(|| {
-        let client = reqwest::blocking::Client::builder()
-            .timeout(TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
-        auth::access(&client).map_err(|_| ProviderError::AuthenticationRequired.into())
-    })
-    .await?
-}
+pub const DEFAULT_MODEL: &str = "gpt-6.3-astra";
 
-#[derive(Clone, Copy)]
-enum Endpoint {
-    ChatGpt,
-    #[cfg(feature = "local-test-server")]
-    Loopback(u16),
-}
-
-impl Endpoint {
-    async fn request(
-        self,
-        http: &Client,
-        method: reqwest::Method,
-        path: &str,
-    ) -> Result<reqwest::RequestBuilder> {
-        match self {
-            Self::ChatGpt => Ok(http
-                .request(method, format!("https://api.openai.com/v1/{path}"))
-                .bearer_auth(token().await?)),
-            #[cfg(feature = "local-test-server")]
-            Self::Loopback(port) => Ok(http
-                .request(method, format!("http://127.0.0.1:{port}/v1/{path}"))
-                .bearer_auth("fixture")),
-        }
-    }
-}
-
-pub struct Provider(Endpoint);
-
-impl Provider {
-    pub fn chatgpt() -> Self {
-        Self(Endpoint::ChatGpt)
-    }
-
-    #[cfg(feature = "local-test-server")]
-    pub fn loopback(port: u16) -> Self {
-        Self(Endpoint::Loopback(port))
-    }
-}
-
-#[async_trait]
-impl dialog_segment::Provider for Provider {
-    async fn open(&self, request: OpenSegment<'_>) -> Result<OpenedSegment, ProviderError> {
-        if request.checkpoint.is_some_and(|c| c.pending) {
-            return Err(ProviderError::DeliveryUnknown);
-        }
-        let mut prompt = request.context.initial_prompt();
-        if !request.context.history.is_empty() {
-            let history = serde_json::to_string(request.context.history)
-                .map_err(|_| ProviderError::Other("Invalid local history".into()))?;
-            prompt.push_str(&format!(
-                "Prior [user messages, assistant answer] pairs (context only): {history}\n"
-            ));
-        }
-        let builder = match self.0 {
-            Endpoint::ChatGpt => Client::builder(),
-            #[cfg(feature = "local-test-server")]
-            Endpoint::Loopback(_) => Client::builder().no_proxy(),
-        };
-        open(self.0, builder, prompt).await.map_err(|e| {
-            e.downcast::<ProviderError>()
-                .unwrap_or(ProviderError::Unavailable)
-        })
-    }
-}
-
+/// Convenience entry point for a fresh standalone segment.
 pub async fn connect() -> Result<OpenedSegment> {
-    open(Endpoint::ChatGpt, Client::builder(), String::new()).await
-}
-
-#[cfg(feature = "local-test-server")]
-pub async fn connect_local(port: u16) -> Result<OpenedSegment> {
-    open(
-        Endpoint::Loopback(port),
-        Client::builder().no_proxy(),
-        String::new(),
-    )
-    .await
-}
-
-async fn open(
-    endpoint: Endpoint,
-    builder: reqwest::ClientBuilder,
-    prompt: String,
-) -> Result<OpenedSegment> {
-    let http = builder
-        .timeout(TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()?;
-    let response = endpoint
-        .request(&http, reqwest::Method::GET, "models")
-        .await?
-        .send()
-        .await
-        .map_err(|_| ProviderError::Unavailable)?;
-    let catalog: Value = error::checked(response).await?.json().await?;
-    let model = catalog["models"]
-        .as_array()
-        .context("Missing model catalog")?
-        .iter()
-        .find(|m| m["visibility"] == "list")
-        .and_then(|m| m["slug"].as_str())
-        .context("No visible model")?
-        .to_owned();
-    let log = EventLog::new(uuid::Uuid::new_v4().to_string());
-    Ok(OpenedSegment {
-        events: log.subscribe(None)?,
-        segment: Box::new(OpenAi {
-            endpoint,
-            http,
-            model,
-            log,
-            prompt,
-            state: Default::default(),
-        }),
-    })
+    Ok(Provider::chatgpt()
+        .open(OpenSegment {
+            segment_id: uuid::Uuid::new_v4(),
+            checkpoint: None,
+            context: Default::default(),
+        })
+        .await?)
 }
 
 struct OpenAi {
     prompt: String,
-    endpoint: Endpoint,
-    http: Client,
+    endpoint: websocket::Endpoint,
     model: String,
     log: EventLog,
     state: Arc<Mutex<State>>,
@@ -160,6 +45,8 @@ struct OpenAi {
 struct State {
     history: Vec<Value>,
     cancel: Option<watch::Sender<bool>>,
+    connection: Option<websocket::Connection>,
+    sent_prompt: bool,
 }
 
 #[async_trait]
@@ -170,7 +57,7 @@ impl DialogSegment for OpenAi {
 
     async fn send(&self, mut messages: Vec<Message>) -> Result<()> {
         let (cancel, mut cancelled) = watch::channel(false);
-        let mut history = {
+        let (mut history, connection, sent_prompt) = {
             let mut state = self.state.lock().unwrap();
             ensure!(state.cancel.is_none(), "Segment busy");
             self.log.validate_batch(&messages)?;
@@ -179,9 +66,14 @@ impl DialogSegment for OpenAi {
             for m in &messages {
                 self.log.push(Event::Accepted(m.clone()));
             }
-            state.history.clone()
+            (
+                std::mem::take(&mut state.history),
+                state.connection.take(),
+                state.sent_prompt,
+            )
         };
-        if history.is_empty() && !self.prompt.is_empty() {
+        let start = history.len();
+        if !sent_prompt && !self.prompt.is_empty() {
             messages[0].text = format!("{}\nCurrent message: {}", self.prompt, messages[0].text);
         }
         history.extend(
@@ -189,9 +81,8 @@ impl DialogSegment for OpenAi {
                 .into_iter()
                 .map(|m| json!({"role":"user","content":m.text})),
         );
-        let endpoint = self.endpoint;
-        let (http, model, log, state) = (
-            self.http.clone(),
+        let (endpoint, model, log, state) = (
+            self.endpoint.clone(),
             self.model.clone(),
             self.log.clone(),
             self.state.clone(),
@@ -200,18 +91,23 @@ impl DialogSegment for OpenAi {
             let result = tokio::select! {
                 biased;
                 _ = cancelled.changed() => None,
-                response = stream(endpoint,&http, &model, &history, &log) => Some(response),
+                response = websocket::stream(endpoint,connection,&model,&history,start,&log) => Some(response),
             };
             let mut state = state.lock().unwrap();
             state.cancel = None;
+            if *cancelled.borrow() || !matches!(&result, Some(Ok(_))) {
+                history.truncate(start);
+            }
+            state.history = history;
             if *cancelled.borrow() {
                 log.push(Event::Cancelled);
                 return;
             }
             match result {
-                Some(Ok((answer, output))) => {
-                    history.extend(output);
-                    state.history = history;
+                Some(Ok((answer, output, connection))) => {
+                    state.history.extend(output);
+                    state.connection = Some(connection);
+                    state.sent_prompt = true;
                     log.push(Event::Answer(answer));
                     log.push(Event::Finished);
                 }
@@ -231,47 +127,6 @@ impl DialogSegment for OpenAi {
         }
         Ok(())
     }
-}
-
-async fn stream(
-    endpoint: Endpoint,
-    http: &Client,
-    model: &str,
-    history: &[Value],
-    log: &EventLog,
-) -> Result<(String, Vec<Value>)> {
-    let response = endpoint
-        .request(http, reqwest::Method::POST, "responses")
-        .await?
-        .json(&json!({"model":model,"store":false,"stream":true,"input":history}))
-        .send()
-        .await
-        .map_err(|err| {
-            if err.is_connect() {
-                ProviderError::Unavailable
-            } else {
-                ProviderError::DeliveryUnknown
-            }
-        })?;
-    let mut res = error::checked(response).await?;
-    // Responses sends one JSON object per data line. Decode only complete lines
-    // because HTTP may split even a single UTF-8 character across chunks.
-    let mut line = Vec::new();
-    while let Some(chunk) = res.chunk().await? {
-        for bytes in chunk.split_inclusive(|b| *b == b'\n') {
-            line.extend_from_slice(bytes);
-            if !line.ends_with(b"\n") {
-                continue;
-            }
-            if let Some(data) = line.strip_prefix(b"data:")
-                && let Some(answer) = consume(serde_json::from_slice(data)?, log)?
-            {
-                return Ok(answer);
-            }
-            line.clear();
-        }
-    }
-    bail!(ProviderError::DeliveryUnknown)
 }
 
 fn consume(event: Value, log: &EventLog) -> Result<Option<(String, Vec<Value>)>> {
@@ -311,8 +166,7 @@ mod tests {
     async fn cancel_before_dispatch() {
         let segment = OpenAi {
             prompt: String::new(),
-            endpoint: Endpoint::ChatGpt,
-            http: Client::new(),
+            endpoint: websocket::Endpoint::Loopback(1),
             model: "test".into(),
             log: EventLog::new("test".into()),
             state: Default::default(),

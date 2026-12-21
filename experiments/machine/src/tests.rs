@@ -52,8 +52,15 @@ async fn openai_rebuilds_text_context_across_restarts() -> Result<()> {
     drain(&store).await?;
     let req = server.requests();
     assert_eq!(req.len(), 2);
-    let payload = req[1]["input"][0]["content"].as_str().unwrap();
-    assert!(payload.contains("first") && payload.contains("привет") && payload.contains("next"));
+    assert_eq!(
+        req[1]["input"],
+        json!([
+            {"role":"user","content":"first"},
+            {"role":"assistant","content":"привет"},
+            {"role":"user","content":"next"}
+        ])
+    );
+    assert!(req[1].get("previous_response_id").is_none());
     assert_eq!(
         store
             .since(0)?
@@ -143,8 +150,7 @@ async fn subscription_limit_pauses_only_this_instance_and_survives_restart() -> 
     {
         let store = DialogStore::open(&path)?;
         let s = setup(&store);
-        s.providers
-            .add("main", ProviderConfig::WebSocketFixture(port))?;
+        s.providers.add("main", ProviderConfig::Fixture(port))?;
         s.providers
             .add("other", ProviderConfig::Fixture(good.port))?;
         s.agents.add("test", "main", "")?;
@@ -209,12 +215,12 @@ async fn subscription_limit_pauses_only_this_instance_and_survives_restart() -> 
 
 #[tokio::test]
 async fn unconfirmed_delivery_never_replays_on_retry() -> Result<()> {
-    let http = openai::Server::start().await;
+    let server = openai::Server::start().await;
     let tmp = tempfile::tempdir()?;
     let store = DialogStore::open(&tmp.path().join("db"))?;
     let s = setup(&store);
     s.providers
-        .add("local", ProviderConfig::Fixture(http.port))?;
+        .add("local", ProviderConfig::Fixture(server.port))?;
     s.agents.add("test", "local", "")?;
     let id = create(&store)?;
     send(&store, id, "truncated")?;
@@ -229,7 +235,7 @@ async fn unconfirmed_delivery_never_replays_on_retry() -> Result<()> {
     send(&store, id, "held")?;
     store.append(id, Event::Retry)?;
     drain(&store).await?;
-    assert_eq!(http.requests().len(), 1);
+    assert_eq!(server.requests().len(), 1);
     assert!(matches!(
         store.since(0)?.last().unwrap().event,
         Event::Uncertain(_)
@@ -279,8 +285,7 @@ async fn websocket_alternates_two_dialogs_then_rebuilds_roles_after_restart() ->
     let temp = tempfile::tempdir()?;
     let store = DialogStore::open(&temp.path().join("db"))?;
     let s = setup(&store);
-    s.providers
-        .add("local", ProviderConfig::WebSocketFixture(port))?;
+    s.providers.add("local", ProviderConfig::Fixture(port))?;
     s.agents.add("test", "local", "")?;
     let id = create(&store)?;
     let other = create(&store)?;
@@ -372,10 +377,10 @@ fn event_and_checkpoint_rollback_together_without_notification() -> Result<()> {
 async fn older_database_keeps_history_after_upgrade() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = DialogStore::open(&temp.path().join("db"))?;
-    let http = openai::Server::start().await;
+    let server = openai::Server::start().await;
     let s = setup(&store);
     s.providers
-        .add("local", ProviderConfig::Fixture(http.port))?;
+        .add("local", ProviderConfig::Fixture(server.port))?;
     s.agents.add("test", "local", "")?;
     let id = create(&store)?;
     let Event::Created(seg) = store.since(0)?.remove(0).event else {
@@ -394,12 +399,10 @@ async fn older_database_keeps_history_after_upgrade() -> Result<()> {
     }
     send(&store, id, "next")?;
     drain(&store).await?;
-    assert_eq!(http.requests().len(), 1);
-    assert!(
-        http.requests()[0]["input"][0]["content"]
-            .as_str()
-            .unwrap()
-            .contains("old answer")
+    assert_eq!(server.requests().len(), 1);
+    assert_eq!(
+        server.requests()[0]["input"][1],
+        json!({"role":"assistant","content":"old answer"})
     );
     let public = store.since(input + 2)?;
     assert!(
@@ -450,5 +453,31 @@ fn arrival_during_selection_does_not_expand_the_started_batch() -> Result<()> {
     let pending = p.select_batch().unwrap();
     assert_eq!(pending.messages.len(), 1);
     assert_eq!(pending.messages[0].id, later);
+    Ok(())
+}
+
+#[test]
+fn old_provider_registrations_select_the_same_websocket_driver() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = DialogStore::open(&temp.path().join("db"))?;
+    let registry = ProviderRegistry::open(store.clone());
+    for (id, config, expected) in [
+        ("legacy", json!("OpenAi"), None),
+        ("default", json!({"WebSocket":{"account":null}}), None),
+        (
+            "named",
+            json!({"WebSocket":{"profile":"second"}}),
+            Some("second"),
+        ),
+    ] {
+        store.db().execute(
+            "INSERT INTO providers VALUES (?,?)",
+            [id, &config.to_string()],
+        )?;
+        let ProviderConfig::OpenAi { account } = registry.get(id)? else {
+            panic!("Expected OpenAI")
+        };
+        assert_eq!(account.as_deref(), expected);
+    }
     Ok(())
 }

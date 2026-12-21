@@ -35,7 +35,7 @@ fn code_error(code: &str, reset: Option<i64>, delay: Option<u64>) -> Option<Prov
     })
 }
 
-/// Classify a failed HTTP response, decoded SSE data object or WS error event.
+/// Classify a rejected WebSocket handshake or a Responses error event.
 /// Transport status and parsed Retry-After seconds take precedence over body hints.
 /// A recognized provider error code is more specific than an HTTP status.
 pub fn classify_openai(
@@ -62,29 +62,4 @@ pub fn classify_openai(
         return Other("Incomplete provider response".into());
     }
     status_error(status, delay)
-}
-
-/// Limit error bodies independently of the streamed response size.
-pub(crate) async fn checked(
-    mut response: reqwest::Response,
-) -> Result<reqwest::Response, ProviderError> {
-    let status = response.status();
-    if status.is_success() {
-        return Ok(response);
-    }
-    let delay = response
-        .headers()
-        .get(reqwest::header::RETRY_AFTER)
-        .and_then(|s| s.to_str().ok())
-        .and_then(|s| s.trim().parse().ok());
-    let mut bytes = Vec::new();
-    while let Ok(Some(chunk)) = response.chunk().await {
-        if bytes.len() + chunk.len() > 65536 {
-            bytes.clear();
-            break;
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-    Err(classify_openai(Some(status.as_u16()), delay, &body))
 }

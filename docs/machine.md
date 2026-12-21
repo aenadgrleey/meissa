@@ -14,7 +14,7 @@ flowchart TB
     remote["Remote"] <-.->|Future sync| server["Server"]
     server <-.->|Future sync| machine
     machine <-->|Read and append| db[("Local SQLite")]
-    machine <-->|HTTPS| openai["OpenAI Responses API"]
+    machine <-->|WebSocket| openai["OpenAI Responses API"]
     machine <-->|Stream JSON| claude["Claude Code process"]
 ```
 
@@ -40,7 +40,7 @@ flowchart TB
     end
     store <--> db[("Local SQLite")]
     claude <-->|Stream JSON| binary["Claude Code process"]
-    openai <-->|HTTPS| api["OpenAI Responses API"]
+    openai <-->|WebSocket| api["OpenAI Responses API"]
     terminal <-->|approved command, output| shell["Local shell"]
 ```
 
@@ -70,13 +70,13 @@ The [local Machine experiment](../experiments/machine/README.md) commits `Answer
 
 An agent selects a configured provider instance by stable ID. Multiple instances can use the same driver with different accounts. Keep driver lookup in the provider registry and account settings, credentials and native history formats inside the adapter. The orchestrator uses the segment contract and declared capabilities. Adding a driver should require no changes to dialog scheduling or the event log.
 
-In the [WebSocket experiment](../experiments/openai-websocket/README.md), each OpenAI instance owns its connection pool. It uses the segment ID to select an idle connection and checks the saved cursor and native ID before continuing. The provider handles connection loss and the scope of `previous_response_id`. The orchestrator never sees sockets or response IDs.
+Each OpenAI instance owns a [WebSocket pool](../machine/openai/src/websocket/pool.rs). It uses the segment ID to select an idle connection and checks the saved cursor and native ID before continuing. The provider handles connection loss and the scope of `previous_response_id`. The orchestrator never sees sockets or response IDs.
 
 Register built-in drivers directly for the first milestone. [User-installed plugins](priorities.md#user-installed-provider-plugins) are deferred. The internal Rust traits can evolve freely until we need an external contract.
 
 ### Opening a segment
 
-The [registry](../experiments/machine/src/registry.rs) resolves each configured instance once and keeps an `Arc<dyn Provider>`. OpenAI HTTP, Claude Code and the WebSocket experiment implement the same [contract](../machine/dialog-segment/src/lib.rs). The orchestrator asks the instance to open a segment for each batch or recovery attempt.
+The [registry](../experiments/machine/src/registry.rs) resolves each configured instance once and keeps an `Arc<dyn Provider>`. OpenAI WebSocket and Claude Code implement the same [contract](../machine/dialog-segment/src/lib.rs). The orchestrator asks the instance to open a segment for each batch or recovery attempt.
 
 ```rust
 trait Provider: Send + Sync {

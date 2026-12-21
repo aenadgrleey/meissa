@@ -19,8 +19,7 @@ use uuid::Uuid;
 
 const HELP: &str = "Commands
 /provider NAME claude [EXECUTABLE [CLAUDE_HOME]]
-/provider NAME openai
-/provider NAME ws [ACCOUNT]   ChatGPT WebSocket, omit account for original account
+/provider NAME openai [ACCOUNT]   ChatGPT WebSocket, default or named account
 /agent NAME PROVIDER [instructions]
 /list                         show providers, agents and dialogs
 /new AGENT                    create and select a dialog
@@ -71,14 +70,10 @@ impl Cli {
                     .add(name, ProviderConfig::Claude { binary, home })?;
                 println!("Provider {name} added");
             }
-            ["/provider", name, "ws", labels @ ..] if labels.len() <= 1 => {
+            ["/provider", name, "openai" | "ws", labels @ ..] if labels.len() <= 1 => {
                 let account = labels.first().map(|s| s.to_string());
                 self.providers
-                    .add(name, ProviderConfig::WebSocket { account })?;
-                println!("Provider {name} added");
-            }
-            ["/provider", name, "openai"] => {
-                self.providers.add(name, ProviderConfig::OpenAi)?;
+                    .add(name, ProviderConfig::OpenAi { account })?;
                 println!("Provider {name} added");
             }
             ["/agent", name, provider, instructions @ ..] => {
@@ -97,9 +92,9 @@ impl Cli {
                             "Provider {p} paused: {error:?}, resume at {until:?} or /resume {p}"
                         ),
                         None => {
-                            if let ProviderConfig::WebSocket { account } = self.providers.get(&p)? {
+                            if let ProviderConfig::OpenAi { account } = self.providers.get(&p)? {
                                 println!(
-                                    "Provider {p} (WebSocket, account {})",
+                                    "Provider {p} (OpenAI WebSocket, account {})",
                                     account.as_deref().unwrap_or("[original]")
                                 )
                             } else {

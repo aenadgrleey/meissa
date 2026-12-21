@@ -200,6 +200,18 @@ impl AccessCache {
     }
 }
 
+/// Blocking OAuth entry point for the Responses WebSocket driver.
+pub fn account_access(account: Option<&str>) -> Result<String> {
+    let client = Client::builder()
+        .timeout(Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    match account {
+        Some(label) => profile_access(&client, label),
+        None => access(&client),
+    }
+}
+
 pub fn access(http: &Client) -> Result<String> {
     static CACHE: std::sync::Mutex<AccessCache> = std::sync::Mutex::new(AccessCache(None));
     CACHE
@@ -233,7 +245,6 @@ fn refresh(http: &Client, endpoint: &str, old: &Value) -> Result<Value> {
     Ok(next)
 }
 
-#[cfg(feature = "experimental-profiles")]
 fn profile_key(label: &str) -> Result<String> {
     ensure!(
         (1..=48).contains(&label.len())
@@ -246,7 +257,6 @@ fn profile_key(label: &str) -> Result<String> {
 }
 
 /// An explicit local registration. The original account remains under its legacy key.
-#[cfg(feature = "experimental-profiles")]
 pub fn profile_access(http: &Client, label: &str) -> Result<String> {
     use std::{
         collections::HashMap,
@@ -337,7 +347,7 @@ fn callback_binding() {
 #[cfg(test)]
 mod refresh_tests;
 
-#[cfg(all(test, feature = "experimental-profiles"))]
+#[cfg(test)]
 #[test]
 fn profile_keys_are_distinct_from_legacy_and_host() {
     assert_eq!(profile_key("second").unwrap(), "account:second");

@@ -18,8 +18,8 @@ Treat `resets_at` as Unix seconds and `retry_after` as relative seconds. Leave m
 
 | Adapter | Information missing after reduction |
 | --- | --- |
-| [OpenAI HTTP](../../machine/openai/src/lib.rs) | `error_for_status()` discards the error body and response headers before classification. A 429 display string cannot distinguish plan exhaustion from throttling. |
-| [OpenAI SSE](../../machine/openai/src/lib.rs) | Terminal errors retain the event type. The nested error code and message are gone. |
+| Retired OpenAI HTTP | `error_for_status()` discards the error body and response headers before classification. A 429 display string cannot distinguish plan exhaustion from throttling. |
+| Retired OpenAI SSE | Terminal errors retain the event type. The nested error code and message are gone. |
 | [WebSocket](../openai-websocket/src/transport.rs) | The lab used to read a separate `Segment::last_failure`. Older reduced messages such as `Responses error: error` remain unclassified. Transport interruptions can also obscure the server cause. |
 | [Claude Code](../../machine/claude/src/lib.rs) | Two groups of English strings survive as authentication and usage failures. Other failed results become generic. A transcript's synthetic API-error record is excluded from model answers, leaving the pending request unresolved. |
 

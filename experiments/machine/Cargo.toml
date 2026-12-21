@@ -5,7 +5,6 @@ edition = "2024"
 publish = false
 
 [dependencies]
-segment-openai-websocket = {path="../openai-websocket"}
 anyhow = "1"
 dialog-segment = { path = "../../machine/dialog-segment" }
 segment-claude = { path = "../../machine/claude" }
@@ -19,7 +18,6 @@ uuid = { version = "1", features = ["v4", "serde"] }
 
 [dev-dependencies]
 tokio-tungstenite="0.27"
-segment-openai-websocket = {path="../openai-websocket",features=["loopback"]}
 tokio = { version="1", features=["process","io-util"] }
 axum = {version="0.8",default-features=false,features=["http1","tokio","json"]}
 futures-util = {version="0.3",default-features=false}

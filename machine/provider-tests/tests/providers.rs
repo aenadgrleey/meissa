@@ -187,11 +187,11 @@ async fn openai_excludes_failed_turn_and_preserves_batch_order() -> Result<()> {
             mut events,
         },
     ) = openai_segment().await?;
-    s.send(vec![Message::new("http-error")]).await?;
+    s.send(vec![Message::new("limited")]).await?;
     assert_eq!(next(&mut events).await?.event, Event::Started);
     assert!(matches!(next(&mut events).await?.event, Event::Accepted(_)));
     let Event::Failed(error) = next(&mut events).await?.event else {
-        panic!("Expected HTTP failure")
+        panic!("Expected rate limit")
     };
     assert_eq!(error, ProviderError::RateLimited { retry_after: None });
     let batch = vec![Message::new("a"), Message::new("b"), Message::new("c")];
@@ -352,5 +352,103 @@ async fn openai_cannot_replay_pending_input_without_evidence() -> Result<()> {
         .await;
     assert!(matches!(result, Err(ProviderError::DeliveryUnknown)));
     assert!(server.requests().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn rejected_parent_rebuilds_the_exact_turn_once_before_progress() -> Result<()> {
+    let (
+        server,
+        OpenedSegment {
+            segment,
+            mut events,
+        },
+    ) = openai_segment().await?;
+    exchange(&*segment, &mut events, Message::new("first"), "привет").await?;
+    exchange(
+        &*segment,
+        &mut events,
+        Message::new("missing-parent"),
+        "привет",
+    )
+    .await?;
+    let sent = server.requests();
+    assert_eq!(sent.len(), 3);
+    assert_eq!(sent[1]["previous_response_id"], "resp_1");
+    assert_eq!(sent[1]["input"].as_array().unwrap().len(), 1);
+    assert!(sent[2].get("previous_response_id").is_none());
+    assert_eq!(sent[2]["input"].as_array().unwrap().len(), 4);
+    assert_eq!(sent[2]["input"][0]["content"], "first");
+    assert_eq!(sent[2]["input"][1]["encrypted_content"], "opaque");
+    assert_eq!(sent[2]["input"][2]["role"], "assistant");
+    assert_eq!(sent[2]["input"][3]["content"], "missing-parent");
+    Ok(())
+}
+
+#[tokio::test]
+async fn never_retry_an_ambiguous_write_or_second_parent_rejection() -> Result<()> {
+    for (scenario, count) in [("late-rejection", 2), ("reject-twice", 3), ("truncated", 2)] {
+        let (
+            server,
+            OpenedSegment {
+                segment,
+                mut events,
+            },
+        ) = openai_segment().await?;
+        exchange(&*segment, &mut events, Message::new("first"), "привет").await?;
+        segment.send(vec![Message::new(scenario)]).await?;
+        loop {
+            match next(&mut events).await?.event {
+                Event::Started | Event::Accepted(_) | Event::TextDelta(_) => {}
+                Event::Failed(error) => {
+                    if scenario == "truncated" {
+                        assert_eq!(error, ProviderError::DeliveryUnknown);
+                    }
+                    break;
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        assert_eq!(server.requests().len(), count, "{scenario}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn websocket_handshake_rejection_preserves_retry_after() -> Result<()> {
+    use tokio::net::TcpListener;
+    use tokio_tungstenite::{
+        accept_hdr_async,
+        tungstenite::handshake::server::{ErrorResponse, Request, Response},
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let provider = segment_openai::Provider::loopback(listener.local_addr()?.port());
+    let peer = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let res = accept_hdr_async(tcp, |_: &Request, _: Response| {
+            let mut rejected = ErrorResponse::new(Some("private handshake detail".into()));
+            *rejected.status_mut() = 429u16.try_into().unwrap();
+            rejected
+                .headers_mut()
+                .insert("Retry-After", "11".parse().unwrap());
+            Err(rejected)
+        })
+        .await;
+        assert!(res.is_err());
+    });
+    let OpenedSegment {
+        segment,
+        mut events,
+    } = provider.open(fresh()).await?;
+    segment.send(vec![Message::new("hello")]).await?;
+    assert_eq!(next(&mut events).await?.event, Event::Started);
+    assert!(matches!(next(&mut events).await?.event, Event::Accepted(_)));
+    assert_eq!(
+        next(&mut events).await?.event,
+        Event::Failed(ProviderError::RateLimited {
+            retry_after: Some(11)
+        })
+    );
+    peer.await?;
     Ok(())
 }

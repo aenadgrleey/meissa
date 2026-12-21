@@ -914,7 +914,6 @@ dependencies = [
  "rusqlite",
  "segment-claude",
  "segment-openai",
- "segment-openai-websocket",
  "serde",
  "serde_json",
  "tempfile",
@@ -1553,23 +1552,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "dialog-segment",
- "meissa-openai-auth",
- "reqwest",
- "serde_json",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "segment-openai-websocket"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "dialog-segment",
  "futures-util",
  "meissa-openai-auth",
- "reqwest",
- "segment-openai",
  "serde_json",
  "tokio",
  "tokio-tungstenite",

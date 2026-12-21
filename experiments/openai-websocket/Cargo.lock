@@ -1363,10 +1363,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "dialog-segment",
+ "futures-util",
  "meissa-openai-auth",
- "reqwest",
  "serde_json",
  "tokio",
+ "tokio-tungstenite",
  "uuid",
 ]
 

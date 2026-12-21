@@ -1,7 +1,4 @@
-//! A text-only Responses driver. Each provider instance owns a bounded pool.
-//! Single-connection probes use Transport directly.
-mod pool;
-pub use pool::Provider;
+//! Raw single-connection probes. The pooled driver lives in machine/openai.
 mod transport;
 
 use anyhow::{Context, Result, ensure};

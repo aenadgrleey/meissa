@@ -1,5 +1,7 @@
-use super::{Segment, Transport, transport::Endpoint};
+use super::Endpoint;
+use crate::OpenAi;
 use anyhow::{Result, ensure};
+use dialog_segment::EventLog;
 use dialog_segment::{
     Cursor, DialogSegment, Message, OpenSegment, OpenedSegment, ProviderError, async_trait,
 };
@@ -38,7 +40,7 @@ struct State {
 struct Idle {
     id: Uuid,
     cursor: Cursor,
-    segment: Segment,
+    segment: OpenAi,
     expires: Instant,
 }
 
@@ -52,17 +54,22 @@ impl State {
 }
 
 impl Provider {
-    pub fn chatgpt(model: impl Into<String>, account: Option<String>) -> Self {
-        let endpoint = account.map_or(Endpoint::ChatGpt { named: false }, Endpoint::Profile);
-        Self::new(endpoint, model.into())
+    pub fn chatgpt() -> Self {
+        Self::new(crate::DEFAULT_MODEL, None)
     }
 
-    #[cfg(any(test, feature = "loopback"))]
+    /// A named registration is selected only when the caller supplies an account label.
+    pub fn new(model: impl Into<String>, account: Option<String>) -> Self {
+        let endpoint = Endpoint::ChatGpt(account);
+        Self::with_endpoint(endpoint, model.into())
+    }
+
+    #[cfg(any(test, feature = "local-test-server"))]
     pub fn loopback(port: u16) -> Self {
-        Self::new(Endpoint::Single(port), "fake".into())
+        Self::with_endpoint(Endpoint::Loopback(port), "fake".into())
     }
 
-    fn new(endpoint: Endpoint, model: String) -> Self {
+    fn with_endpoint(endpoint: Endpoint, model: String) -> Self {
         Self {
             endpoint,
             model,
@@ -96,15 +103,33 @@ impl Provider {
         let resumed = cached.is_some();
         let segment = match cached {
             Some(entry) => entry.segment,
-            None => Transport::start(self.endpoint.clone(), self.model.clone())
-                .from_text_history(history),
+            None => {
+                let mut items = Vec::new();
+                for (batch, answer) in history {
+                    items.extend(
+                        batch
+                            .iter()
+                            .map(|text| serde_json::json!({"role":"user","content":text})),
+                    );
+                    items.push(serde_json::json!({"role":"assistant","content":answer}));
+                }
+                OpenAi {
+                    prompt: String::new(),
+                    endpoint: self.endpoint.clone(),
+                    model: self.model.clone(),
+                    log: EventLog::new(Uuid::new_v4().to_string()),
+                    state: Arc::new(Mutex::new(crate::State {
+                        history: items,
+                        ..Default::default()
+                    })),
+                }
+            }
         };
         Ok(Lease {
             pool: self.pool.clone(),
             id,
             segment: Some(segment),
             resumed,
-            prompt: String::new(),
             _permit: permit,
         })
     }
@@ -143,16 +168,15 @@ impl Pool {
 
 /// Dropping an unfinished lease discards its connection and releases the slot.
 struct Lease {
-    prompt: String,
     pool: Arc<Pool>,
     id: Uuid,
-    segment: Option<Segment>,
+    segment: Option<OpenAi>,
     resumed: bool,
     _permit: OwnedSemaphorePermit,
 }
 
 impl Lease {
-    fn segment(&self) -> &Segment {
+    fn segment(&self) -> &OpenAi {
         self.segment.as_ref().unwrap()
     }
 
@@ -192,12 +216,11 @@ impl dialog_segment::Provider for Provider {
         let after = if lease.resumed() {
             saved.map(|(_, cursor)| cursor.clone())
         } else {
-            lease.prompt = request.context.initial_prompt();
+            lease.segment.as_mut().unwrap().prompt = request.context.initial_prompt();
             None
         };
         let events = lease
             .segment()
-            .lane
             .log
             .subscribe(after)
             .map_err(|_| ProviderError::DeliveryUnknown)?;
@@ -214,13 +237,8 @@ impl DialogSegment for Lease {
         self.segment().id()
     }
 
-    async fn send(&self, mut messages: Vec<Message>) -> Result<()> {
-        let segment = self.segment();
-        if !self.prompt.is_empty() && segment.lane.log.last_cursor().is_none() {
-            segment.lane.log.validate_batch(&messages)?;
-            messages[0].text = format!("{}\nCurrent message: {}", self.prompt, messages[0].text);
-        }
-        segment.send(messages).await
+    async fn send(&self, messages: Vec<Message>) -> Result<()> {
+        self.segment().send(messages).await
     }
     async fn cancel(&self) -> Result<()> {
         self.segment().cancel().await
@@ -231,9 +249,12 @@ impl Drop for Lease {
     fn drop(&mut self) {
         let Some(segment) = &self.segment else { return };
         let cursor = {
-            let state = segment.lane.state.lock().unwrap();
-            if state.active.is_none() && state.link.is_some() {
-                segment.lane.log.last_cursor()
+            let state = segment.state.lock().unwrap();
+            if let Some(cancel) = &state.cancel {
+                cancel.send_replace(true);
+                None
+            } else if state.connection.is_some() {
+                segment.log.last_cursor()
             } else {
                 None
             }

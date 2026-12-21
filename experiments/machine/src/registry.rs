@@ -15,28 +15,25 @@ pub enum ProviderConfig {
         binary: PathBuf,
         home: PathBuf,
     },
-    OpenAi,
-    WebSocket {
+    #[serde(alias = "WebSocket")]
+    OpenAi {
         #[serde(alias = "profile")]
         account: Option<String>,
     },
-    #[cfg(test)]
-    WebSocketFixture(u16),
     #[cfg(test)]
     Fixture(u16),
 }
 impl ProviderConfig {
     fn instantiate(self) -> Arc<dyn Provider> {
-        use segment_openai_websocket::Provider as Ws;
         match self {
             Self::Claude { binary, home } => Arc::new(segment_claude::Provider {
                 binary: binary.into_os_string(),
                 home,
             }),
-            Self::OpenAi => Arc::new(segment_openai::Provider::chatgpt()),
-            Self::WebSocket { account } => Arc::new(Ws::chatgpt("gpt-6.3-astra", account)),
-            #[cfg(test)]
-            Self::WebSocketFixture(port) => Arc::new(Ws::loopback(port)),
+            Self::OpenAi { account } => Arc::new(segment_openai::Provider::new(
+                segment_openai::DEFAULT_MODEL,
+                account,
+            )),
             #[cfg(test)]
             Self::Fixture(port) => Arc::new(segment_openai::Provider::loopback(port)),
         }
@@ -90,6 +87,10 @@ impl ProviderRegistry {
                 r.get(0)
             })
             .context("Unknown provider")?;
+        // Older databases stored the default OpenAI registration as a unit variant.
+        if config == r#""OpenAi""# {
+            return Ok(ProviderConfig::OpenAi { account: None });
+        }
         Ok(serde_json::from_str(&config)?)
     }
     // Registrations are immutable for the lifetime of this experiment.

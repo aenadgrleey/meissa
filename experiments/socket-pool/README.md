@@ -2,7 +2,7 @@
 
 Run `cargo test --offline --locked --manifest-path experiments/socket-pool/Cargo.toml` from the repository root with the dependencies cached. The seven tests use real WebSockets over loopback, scripted JSON and SQLite. No API credentials, external hosts or Keychain. This independent model exposes the socket lifetime and exact input/output records needed for the experiment. It does not import the live adapter or run the Machine CLI.
 
-The spike calls its provider instance key `profile`. The [OpenAI driver](../openai-websocket/src/pool.rs) now owns a separate pool per registered provider instance.
+The spike calls its provider instance key `profile`. The [OpenAI driver](../../machine/openai/src/websocket/pool.rs) now owns a separate pool per registered provider instance.
 
 ## Ownership
 

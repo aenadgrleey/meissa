@@ -2,14 +2,14 @@
 
 Both text adapters implement [Provider and DialogSegment](dialog-segment/src/lib.rs). The [experimental CLI](../experiments/agent-session/README.md) exercises them. The [Machine design](../docs/machine.md) describes the planned agent loop, tools and persistence.
 
-Run `cargo test --locked --offline --workspace` from the repository root after dependencies are cached. The [offline provider tests](provider-tests/README.md) require the installed `claude` binary on PATH. Both adapters use local HTTP servers with dummy credentials during tests.
+Run `cargo test --locked --offline --workspace` from the repository root after dependencies are cached. The [offline provider tests](provider-tests/README.md) require the installed `claude` binary on PATH. The tests use local WebSocket and HTTP servers with dummy credentials.
 
-- OpenAI uses the [direct probe's registration](../experiments/openai-direct/README.md), the first visible model and streamed Responses with storage disabled. History stays in memory. Valid access tokens are cached within this process across messages and segments until 90 seconds before expiry. A new executable may prompt for Keychain access. Run one OpenAI experiment at a time to avoid competing refreshes.
+- OpenAI uses the [Responses WebSocket](openai/src/websocket/mod.rs) for every model request. `Provider::chatgpt()` uses the original ChatGPT registration and `gpt-6.3-astra`. `Provider::new(model, account)` selects a model and an optional named registration. The driver sends `store: false` and omits `stream_id`. Only the OAuth helper needs HTTP for sign-in and token maintenance. A new executable may prompt for Keychain access. Run one process per registration to avoid competing refreshes.
 - Claude Code runs with tools disabled and streams JSON. The first call specifies a session ID. Subsequent processes resume that ID. Claude manages its own local transcript. Multiple input messages become one prompt separated by blank lines on this adapter. It remembers the additional message IDs in memory. Only the first ID survives in the transcript.
 
 ## Provider failures
 
-Adapters publish `Event::Failed(ProviderError)` on the segment stream. [OpenAI](openai/src/error.rs) reads HTTP status, numeric Retry-After seconds and structured Responses errors before discarding the payload. [Claude](claude/src/error.rs) classifies failed CLI records, including flagged API errors. Ordinary answer text never determines provider health.
+Adapters publish `Event::Failed(ProviderError)` on the segment stream. [OpenAI](openai/src/error.rs) reads WebSocket handshake status, numeric Retry-After seconds and structured Responses errors before discarding the payload. [Claude](claude/src/error.rs) classifies failed CLI records, including flagged API errors. Ordinary answer text never determines provider health.
 
 The [shared type](dialog-segment/src/error.rs) carries only a category, optional timing information or a fixed application label. Cancellation remains a separate event. An interrupted response with no known outcome yields `DeliveryUnknown`. A category alone does not authorize resubmission. Queue and retry policy belong to the orchestrator.
 
@@ -19,4 +19,6 @@ Save the segment ID and the opaque cursor returned with each accepted input and 
 
 Claude locates the saved transcript under the configured home. To select the file explicitly, call `segment_claude::resume(id, path, after)`. Both paths read a snapshot before returning. Give the previous writer time to finish first. The adapter does not watch external writes. The first message ID identifies the batch sent to Claude. An unmatched input blocks new sends until the transcript is reconciled. Never automatically retry missing acknowledgments. Compaction, branches and tool history are outside this reader's scope.
 
-OpenAI HTTP builds a new segment from committed text pairs. A local acceptance event does not confirm remote delivery. The WebSocket experiment can also reuse a matching warm connection. SQLite checkpoint persistence lives in the Machine experiment. The `replay-check` feature lets the diagnostic CLI and contract tests seek within a live in-memory log.
+Each OpenAI instance owns a [pool](openai/src/websocket/pool.rs) with four slots. A busy segment holds one slot. At capacity a new segment evicts the least recently used idle entry or waits if every slot is busy. Idle entries expire after 60 seconds. These are local defaults.
+
+On a matching segment, native ID and cursor, the driver reuses the socket and sends only new input with its previous response ID. Losing the socket discards that ID. An explicit parent rejection before any progress permits one full request with the in-memory history. Cold starts rebuild user and assistant roles from committed text. Native output items are retained only while cached. A pending send without a confirmed result returns `DeliveryUnknown`. Never retry a lost write automatically.
