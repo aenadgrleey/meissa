@@ -1,0 +1,13 @@
+{
+  "name": "meisa-voice-code",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test",
+    "start": "node demo.js"
+  },
+  "dependencies": {
+    "acorn": "8.19.0",
+    "ws": "8.23.4"
+  }
+}

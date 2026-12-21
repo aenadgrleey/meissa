@@ -165,11 +165,16 @@ Each one has a pass condition written before it starts.
 2. **Same-computer attach.** A desktop or terminal Remote connects to a Machine over a local socket. Pass: it shows the dialog live from the Machine's copy, and its messages sync like any other.
 3. **Machine on the Rust SDK.** The Machine keeps its copy with the PowerSync Rust SDK. Pass: one run reads the dialog from the local copy, writes the answer, and the answer shows up on a Remote.
 
+### Voice experiments
+
+Two [standalone experiments](../experiments/voice/README.md) tested a shared graphical and textual view, then a voice model writing scripts against an SDK with a simulated worker. See [the recording](../experiments/voice/code/example/meisa.mp4) and [the proposed integration](voice.md). Neither prototype is part of the Android Remote or the Machine yet.
+
 ## Intent
 
 Directions, not designs. Each needs its own design before it is built. Earlier research for them is in [research.md](research.md).
 
 - **OpenUI inside messages.** Certain. An answer can contain an interactive view (a chart, a form, buttons), and the Remote renders it in the dialog.
 - **One tool: code.** The agent has a single tool, `code`, with libraries for everything it needs. No other tools.
+- **[Voice in the current view](voice.md).** Enter voice on demand in an existing dialog. Share the agent definition, record history and SDK with chat. The Remote supplies the current screen, available actions and focus. A short script can act directly or delegate work through the SDK.
 - **User data and user apps.** The agent collects the user's data into tables it can create itself. Users build their own small apps on that data.
 - **Sharing.** Share as much as possible: data, and access to the agent, so several people can talk in one dialog on one Machine. Nothing is decided.

@@ -1,0 +1,46 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Meisa · C4</title>
+<style>
+body{margin:0;font:14px/1.35 var(--font-sans,system-ui);color:var(--foreground,#22344e)}
+nav,.split{display:flex;gap:8px}button{flex:1;padding:8px 1px;font:inherit;color:inherit;border:1px solid var(--border,#c1ccd6);border-radius:8px;background:transparent;cursor:pointer}button[aria-pressed=true]{background:var(--primary,#115d95);color:var(--primary-foreground,white)}
+main{text-align:center;margin-top:14px}
+.box{border:1px solid var(--t);border-radius:8px;position:relative;flex:1;padding:8px 5px;background:color-mix(in srgb,var(--t) 8%,transparent);--t:var(--chart-2,#197573)}
+main>.box{max-width:385px;margin:auto}.ext{--t:var(--chart-4,#926024)}.person{--t:var(--chart-1,#3163b7)}
+strong,small{display:block}small,footer,.group>header{font-size:12px;color:var(--muted-foreground,#51647b)}.edge{padding:5px 0;font-size:13px}.edge b{color:var(--chart-2,#197573);font-size:16px}
+.group{border:1px dashed var(--muted-foreground,#8191a2);border-radius:12px;padding:9px 12px}.group>header{text-align:left;margin-bottom:6px;font-weight:600}
+footer{margin-top:10px} [hidden]{display:none}@media(max-width:480px){body{font-size:13px}button,.edge,small{font-size:11px}.group{padding:6px}.split{gap:5px}}
+</style>
+<nav><button>C1 · Контекст</button><button>C2 · Контейнеры</button><button>C3 · Компоненты</button></nav>
+<main hidden>
+<div class="box person"><small>Человек</small><strong>Пользователь</strong></div>
+<div class="edge"><b>↓</b> Говорит или пишет <b>↑</b> Слышит ответ и видит изменения</div>
+<div class="box"><small>Программная система</small><strong>Meisa</strong>Управляет интерфейсом, хранит контекст и поручает задачи агентам</div>
+<div class="edge"><b>↓</b> Передаёт контекст и запросы <b>↑</b> Получает ответы</div>
+<div class="split"><div class="box ext"><small>Внешняя система</small><strong>Gemini Live</strong>Речь и вызовы code</div><div class="box ext"><small>Внешняя система</small><strong>Провайдер субагента</strong>Разбор переписки</div></div>
+</main>
+<main hidden>
+<div class="box person"><small>Человек</small><strong>Пользователь</strong></div>
+<div class="edge"><b>↕</b> Голос, текст, события экрана</div>
+<div class="group"><header>Meisa · граница системы</header>
+<div class="box"><small>Контейнер · клиент</small><strong>Приложение Meisa</strong>Чат, микрофон и воспроизведение речи</div>
+<div class="edge"><b>↓</b> Аудио и состояние UI <b>↑</b> Ответ и команды</div>
+<div class="box"><small>Контейнер · Node.js</small><strong>Среда исполнения агентов</strong>Сессия, выполнение code, SDK и фоновые задачи</div>
+<div class="edge"><b>↕</b> Читает историю и сохраняет результаты</div>
+<div class="box"><small>Контейнер · хранилище</small><strong>Сессии Meisa</strong>Память, переписка, состояние задач</div></div>
+<div class="edge"><b>↕</b> Среда исполнения обращается к API моделей</div>
+<div class="split"><div class="box ext"><small>Внешняя система · WSS</small><strong>Gemini Live</strong></div><div class="box ext"><small>Внешняя система · HTTPS</small><strong>Модель субагента</strong></div></div>
+</main>
+<main>
+<div class="box ext"><small>Внешняя система · Gemini 4 Live</small><strong>Голосовая модель</strong>Пишет короткий скрипт на JavaScript</div>
+<div class="edge"><b>↓</b> code({ source }) <b>↑</b> Контекст, результат или ошибка</div>
+<div class="group"><header>Meisa · среда исполнения агентов</header>
+<div class="box"><small>Компонент · WebSocket</small><strong>Менеджер контекста и голосовой сессии</strong>Инструкции, экран, описание SDK, события задач</div>
+<div class="edge"><b>↓</b> Передаёт скрипт <b>↑</b> Получает результат или ID задачи</div>
+<div class="box"><small>Компонент · анализ синтаксиса</small><strong>Исполнитель code</strong>Проверяет весь скрипт и вызывает разрешённые методы SDK</div>
+<div class="edge"><b>↓</b> Одна программа может использовать обе ветки</div>
+<div class="split"><div class="box"><small>Компонент · UI и чаты</small><strong>meisa.ui / meisa.chats</strong>Находит чат и меняет экран</div><div class="box"><small>Компонент · диспетчер задач</small><strong>meisa.agents.spawn</strong>Возвращает ID задачи и запускает локальный мок</div></div>
+<div class="edge"><b>↥</b> Диспетчер возвращает событие о завершении менеджеру контекста</div></div>
+<div class="edge"><b>↓</b> Диспетчер передаёт задание и контекст чата <b>↑</b> Результат</div>
+<div class="box ext"><small>Тестовый компонент · задержка 5,5 с</small><strong>Мок субагента</strong>Возвращает заранее заданный ответ по ID чата</div>
+</main>
+<footer>C1 и C2 показывают проект Meisa. C3 показывает эксперимент. В нём клиент заменён тестовой записью. SDK вызывает локальный мок вместо второй модели.</footer>
+<script>function show(i){document.querySelectorAll('main').forEach((m,j)=>m.hidden=j!==i);document.querySelectorAll('button').forEach((b,j)=>{b.setAttribute('aria-pressed',i===j);b.onclick=()=>show(j)})}show(2)</script></html>

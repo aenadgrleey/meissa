@@ -1,0 +1,11 @@
+{"ms":0,"event":"case","name":"combo","phrase":"Открой чат с Димой и поручи другому агенту выяснить по переписке, в каком городе и в какой день мы в итоге договорились встретиться.","model":"gemini-4-live","helper":"gemini-3.5-flash","dir":"runs/1797813076449-combo"}
+{"ms":481,"event":"ready"}
+{"ms":9411,"event":"voice.code","source":"const chat = await meisa.chats.find(\"Дима\");\nawait meisa.ui.openChat(chat.id);\nawait meisa.agents.spawn({\n  harness: \"flash\",\n  task: \"Выяснить по переписке, в каком городе и в какой день мы в итоге договорились встретиться.\",\n  context: { chatId: chat.id }\n});"}
+{"ms":9415,"event":"screen","screen":"f727dba0-ce09-42d2-999f-3fa14e094904"}
+{"ms":9415,"event":"spawn","id":"4c030a43-6ccb-4be8-bd5b-dae3049fbfbd","harness":"flash","task":"Выяснить по переписке, в каком городе и в какой день мы в итоге договорились встретиться.","context":{"chatId":"f727dba0-ce09-42d2-999f-3fa14e094904"}}
+{"ms":9415,"event":"tool","ok":true,"value":{"id":"4c030a43-6ccb-4be8-bd5b-dae3049fbfbd","status":"queued"},"screen":"f727dba0-ce09-42d2-999f-3fa14e094904"}
+{"ms":13593,"event":"turn","turn":1,"input":"Открой чат с Димой и поручи другому агенту выяснить по переписке, в каком городе и в какой день мы в итоге договорились встретиться.","output":"Открываю чат с Димой и запускаю агента для анализа переписки.","bytes":176162}
+{"ms":29420,"event":"failed","id":"4c030a43-6ccb-4be8-bd5b-dae3049fbfbd","error":"The operation was aborted due to timeout"}
+{"ms":29421,"event":"context.result","id":"4c030a43-6ccb-4be8-bd5b-dae3049fbfbd","error":"The operation was aborted due to timeout"}
+{"ms":33712,"event":"turn","turn":2,"input":"","output":"Агент не успел проанализировать переписку, время ожидания истекло.","bytes":184322}
+{"ms":33763,"event":"score","firstTry":true,"attempts":1,"screenOK":true,"spawnOK":true,"workerOK":false,"voiceOK":false,"ok":false}

@@ -1,0 +1,12 @@
+{"ms":0,"event":"case","name":"combo","phrase":"Открой чат с Димой и поручи другому агенту выяснить по переписке, в каком городе и в какой день мы в итоге договорились встретиться.","model":"gemini-4-live","helper":"mock","dir":"runs/1797813212237-combo"}
+{"ms":490,"event":"ready"}
+{"ms":9568,"event":"voice.code","source":"const chat = await meisa.chats.find(\"Дима\");\nawait meisa.ui.openChat(chat.id);\nawait meisa.agents.spawn({\n  harness: \"mock\",\n  task: \"Выяснить по переписке, в каком городе и в какой день мы в итоге договорились встретиться.\",\n  context: { chatId: chat.id }\n});"}
+{"ms":9576,"event":"screen","screen":"5d6b4df7-5624-4977-ad46-942257cb5904"}
+{"ms":9577,"event":"spawn","id":"4a4689c7-c766-4b81-af9e-d310a42daf9d","harness":"mock","task":"Выяснить по переписке, в каком городе и в какой день мы в итоге договорились встретиться.","context":{"chatId":"5d6b4df7-5624-4977-ad46-942257cb5904"}}
+{"ms":9577,"event":"tool","ok":true,"value":{"id":"4a4689c7-c766-4b81-af9e-d310a42daf9d","status":"queued"},"screen":"5d6b4df7-5624-4977-ad46-942257cb5904"}
+{"ms":9577,"event":"mock.received","id":"4a4689c7-c766-4b81-af9e-d310a42daf9d","task":"Выяснить по переписке, в каком городе и в какой день мы в итоге договорились встретиться.","chatId":"5d6b4df7-5624-4977-ad46-942257cb5904"}
+{"ms":14082,"event":"turn","turn":1,"input":"Открой чат с Димой и поручи другому агенту выяснить по переписке, в каком городе и в какой день мы в итоге договорились встретиться.","output":"Открываю чат с Димой и запускаю агента для анализа переписки.","bytes":193922}
+{"ms":15078,"event":"done","id":"4a4689c7-c766-4b81-af9e-d310a42daf9d","answer":"Встреча назначена на пятницу в Омске."}
+{"ms":15079,"event":"context.result","id":"4a4689c7-c766-4b81-af9e-d310a42daf9d","answer":"Встреча назначена на пятницу в Омске."}
+{"ms":19439,"event":"turn","turn":2,"input":"","output":"Агент завершил проверку: встреча назначена на пятницу в Омске.","bytes":182884}
+{"ms":19485,"event":"score","firstTry":true,"attempts":1,"screenOK":true,"spawnOK":true,"workerOK":true,"voiceOK":true,"ok":true}

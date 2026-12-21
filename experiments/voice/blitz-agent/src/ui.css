@@ -1,0 +1,14 @@
+html, body { margin: 0; background: #141c26; font-family: "Helvetica Neue", sans-serif; color: #f6f7fb; }
+.panel { padding: 36px 40px; width: 480px; }
+.caption { font-size: 14px; font-weight: 600; color: #a9c4d8; line-height: 20px; }
+.room { font-size: 29px; font-weight: 500; margin-top: 26px; line-height: 36px; }
+.value { font-weight: 600; font-size: 78px; line-height: 100px; color: #f4b075; }
+.track { height: 6px; width: 480px; background-color: #364352; margin: 14px 0 30px; }
+.row { display: flex; justify-content: space-between; width: 480px; }
+button { display: block; box-sizing: border-box; width: 230px; height: 54px; padding: 15px 0; color: #edf4fe; background: #283748; border: none; border-radius: 12px; font-family: "Helvetica Neue", sans-serif; text-align: center; font-size: 18px; font-weight: 500; }
+.mode { font-size: 18px; color: #b0c5d7; margin: 40px 0 14px; line-height: 24px; }
+[id="living.auto"] { width: 480px; background: #a6e0cb; color: #152f2d; }
+.value { width: 300px; }
+.goal { width: 90px; margin-top: 20px; }
+.target { font-size: 28px; line-height: 42px; color: #e0eaf4; }
+button:disabled { color: #7a8591; }

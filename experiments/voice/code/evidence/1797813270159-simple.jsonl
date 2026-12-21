@@ -1,0 +1,7 @@
+{"ms":0,"event":"case","name":"simple","phrase":"Открой настройки, пожалуйста.","model":"gemini-4-live","helper":"mock","dir":"runs/1797813270159-simple"}
+{"ms":506,"event":"ready"}
+{"ms":3770,"event":"voice.code","source":"meisa.ui.openSettings()"}
+{"ms":3771,"event":"screen","screen":"settings"}
+{"ms":3772,"event":"tool","ok":true,"value":{"screen":"settings"},"screen":"settings"}
+{"ms":5783,"event":"turn","turn":1,"input":"Открой настройки, пожалуйста.","output":"Открываю настройки.","bytes":74882}
+{"ms":5832,"event":"score","firstTry":true,"attempts":1,"screenOK":true,"spawnOK":true,"workerOK":true,"voiceOK":true,"ok":true}

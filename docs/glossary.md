@@ -11,3 +11,13 @@ One word per thing. If a doc, a chat or the code needs a new word, add it here f
 ## Conversations
 
 - **Dialog**: a conversation with the agent. Each dialog belongs to exactly one Machine, and only that Machine answers in it. If that Machine is off, new messages wait. Moving a dialog to another Machine is not designed yet.
+
+## Voice and views
+
+Terms used by the [voice proposal](voice.md).
+
+- **Visual state** is the text projection of what the Remote currently shows, keyed by stable item IDs.
+- **UI state** is the data the view was rendered from. The SDK can expose permitted fields on request.
+- **Intent** is an available application action with a name, arguments and constraints. A button is one way to invoke it.
+- **Attention** is the current interaction target inferred from explicit selection, focus, pointing or touch in a particular view revision.
+- **Virtual view** is an explicitly exposed set of state and actions that the agent can use without visible controls.

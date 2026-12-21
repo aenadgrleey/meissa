@@ -1,0 +1,11 @@
+{"ms":0,"event":"case","name":"spawn","phrase":"Попроси другого агента проверить по переписке с Димой, в каком городе и в какой день мы в итоге договорились встретиться.","model":"gemini-4-live","helper":"mock","dir":"runs/1797813250532-spawn"}
+{"ms":446,"event":"ready"}
+{"ms":8604,"event":"voice.code","source":"const chat = await meisa.chats.find(\"Дима\");\nawait meisa.agents.spawn({\n  harness: \"mock\",\n  task: \"В каком городе и в какой день мы договорились встретиться?\",\n  context: { chatId: chat.id }\n});"}
+{"ms":8606,"event":"spawn","id":"2e1e671c-7d3a-4702-94ce-5fc9f485a5b8","harness":"mock","task":"В каком городе и в какой день мы договорились встретиться?","context":{"chatId":"212d1b39-6793-4b66-adfd-7e87427aca4d"}}
+{"ms":8607,"event":"tool","ok":true,"value":{"id":"2e1e671c-7d3a-4702-94ce-5fc9f485a5b8","status":"queued"},"screen":"home"}
+{"ms":8607,"event":"mock.received","id":"2e1e671c-7d3a-4702-94ce-5fc9f485a5b8","task":"В каком городе и в какой день мы договорились встретиться?","chatId":"212d1b39-6793-4b66-adfd-7e87427aca4d"}
+{"ms":11405,"event":"turn","turn":1,"input":"Попроси другого агента проверить по переписке с Димой, в каком городе и в какой день мы в итоге договорились встретиться.","output":"Запустил агента для проверки переписки.","bytes":112802}
+{"ms":14108,"event":"done","id":"2e1e671c-7d3a-4702-94ce-5fc9f485a5b8","answer":"Встреча назначена на пятницу в Омске."}
+{"ms":14109,"event":"context.result","id":"2e1e671c-7d3a-4702-94ce-5fc9f485a5b8","answer":"Встреча назначена на пятницу в Омске."}
+{"ms":18692,"event":"turn","turn":2,"input":"","output":"Агент проверил переписку: встреча назначена на пятницу в Омске.","bytes":188642}
+{"ms":18731,"event":"score","firstTry":true,"attempts":1,"screenOK":true,"spawnOK":true,"workerOK":true,"voiceOK":true,"ok":true}

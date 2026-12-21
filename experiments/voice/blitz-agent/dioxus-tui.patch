@@ -1,0 +1,213 @@
+diff --git a/src/blitz_terminal.rs b/src/blitz_terminal.rs
+index 3f955f0..d432dc2 100644
+--- a/src/blitz_terminal.rs
++++ b/src/blitz_terminal.rs
+@@ -110,7 +110,7 @@ where
+ 
+     let mut surface = Surface::new(width_cells, height_cells);
+     let mut images = std::collections::VecDeque::new();
+-    paint_surface(
++    paint_surface::<false>(
+         &mut surface,
+         &mut images,
+         renderer.doc.inner.as_ref(),
+diff --git a/src/cell_render.rs b/src/cell_render.rs
+index fe6b2ec..28a507d 100644
+--- a/src/cell_render.rs
++++ b/src/cell_render.rs
+@@ -14,7 +14,7 @@ use std::collections::VecDeque;
+ use style::color::AbsoluteColor;
+ use unicode_width::UnicodeWidthChar;
+ 
+-pub fn paint_surface(
++pub fn paint_surface<const PRESERVE_LAYOUT: bool>(
+     surface: &mut Surface,
+     images: &mut VecDeque<PlacedImage>,
+     doc: &BaseDocument,
+@@ -38,7 +38,7 @@ pub fn paint_surface(
+         fill_rect(surface, surface.area(), None, Some(bg));
+     }
+ 
+-    paint_node(
++    paint_node::<PRESERVE_LAYOUT>(
+         surface,
+         images,
+         doc,
+@@ -110,7 +110,7 @@ impl TextStyle {
+     }
+ }
+ 
+-fn paint_node(
++fn paint_node<const PRESERVE_LAYOUT: bool>(
+     surface: &mut Surface,
+     images: &mut VecDeque<PlacedImage>,
+     doc: &BaseDocument,
+@@ -128,6 +128,9 @@ fn paint_node(
+     inline_images_supported: bool,
+     offset: (i32, i32),
+ ) -> crate::error::Result<()> {
++    if PRESERVE_LAYOUT {
++        surface.source_node = node.id;
++    }
+     match &node.data {
+         blitz_dom::node::NodeData::Element(_) | blitz_dom::node::NodeData::AnonymousBlock(_) => {
+             let local_style = style_overrides(node, color_mode, truecolor);
+@@ -235,13 +238,14 @@ fn paint_node(
+                     let child_rect_raw = node_rect(doc, child, area, metrics);
+                     let child_rect = offset_rect(child_rect_raw, offset, area);
+                     let mut child_offset = offset;
+-                    if child_rect.y < flow_y {
++                    // GUI projection keeps flex/grid siblings at their resolved coordinates.
++                    if !PRESERVE_LAYOUT && child_rect.y < flow_y {
+                         let delta = flow_y.saturating_sub(child_rect.y) as i32;
+                         child_offset.1 = child_offset.1.saturating_add(delta);
+                     }
+                     let adjusted_rect = offset_rect(child_rect_raw, child_offset, area);
+                     flow_y = adjusted_rect.y.saturating_add(adjusted_rect.height);
+-                    paint_node(
++                    paint_node::<PRESERVE_LAYOUT>(
+                         surface,
+                         images,
+                         doc,
+@@ -266,7 +270,7 @@ fn paint_node(
+         blitz_dom::node::NodeData::Document | blitz_dom::node::NodeData::Comment => {
+             for child_id in node.children.iter().copied() {
+                 if let Some(child) = doc.get_node(child_id) {
+-                    paint_node(
++                    paint_node::<PRESERVE_LAYOUT>(
+                         surface,
+                         images,
+                         doc,
+diff --git a/src/launch.rs b/src/launch.rs
+index 2fa7df5..331fbee 100644
+--- a/src/launch.rs
++++ b/src/launch.rs
+@@ -357,7 +357,7 @@ async fn run_tui_renderer(
+                 if let Some(_root) = renderer.layout_root(area, metrics) {
+                     renderer.publish_layout_rects(area, metrics);
+                     renderer.update();
+-                    if let Err(err) = paint_surface(
++                    if let Err(err) = paint_surface::<false>(
+                         &mut surface,
+                         &mut images,
+                         renderer.doc.inner.as_ref(),
+diff --git a/src/lib.rs b/src/lib.rs
+index 7aebb52..e5de520 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -463,3 +463,31 @@ where
+         (app, props, contexts)
+     }
+ }
++
++/// Project an already resolved GUI layout into cells. Does not resolve,
++/// override CSS, touch the viewport or open a terminal.
++pub fn project_document(
++    doc: &blitz_dom::BaseDocument,
++    columns: u16,
++    rows: u16,
++    metrics: CellMetrics,
++) -> error::Result<Surface> {
++    let cfg = Config::default();
++    let mut surface = Surface::new(columns, rows);
++    surface.sources = Some(vec![0; surface.content.len()]);
++    cell_render::paint_surface::<true>(
++        &mut surface,
++        &mut Default::default(),
++        doc,
++        Rect::new(0, 0, columns, rows),
++        metrics,
++        cfg.palette_roles,
++        cfg.color_mode,
++        false,
++        cfg.custom_draw_mode,
++        ImagePolicy::AltText,
++        cfg.image_downgrade,
++        false,
++    )?;
++    Ok(surface)
++}
+diff --git a/src/render.rs b/src/render.rs
+index 89ac184..6224d87 100644
+--- a/src/render.rs
++++ b/src/render.rs
+@@ -270,7 +270,7 @@ where
+         renderer.publish_layout_rects(area, metrics);
+         renderer.update();
+     }
+-    paint_surface(
++    paint_surface::<false>(
+         &mut surface,
+         &mut images,
+         renderer.doc.inner.as_ref(),
+diff --git a/src/surface.rs b/src/surface.rs
+index af06a21..6abe111 100644
+--- a/src/surface.rs
++++ b/src/surface.rs
+@@ -39,6 +39,9 @@ pub struct Surface {
+     width: u16,
+     height: u16,
+     pub content: Vec<Cell>,
++    // Optional source map for the in-memory GUI projection only.
++    pub(crate) source_node: usize,
++    pub(crate) sources: Option<Vec<usize>>,
+ }
+ 
+ impl Surface {
+@@ -49,6 +52,8 @@ impl Surface {
+         Self {
+             width,
+             height,
++            source_node: 0,
++            sources: None,
+             content: vec![
+                 Cell {
+                     ch: ' ',
+@@ -64,7 +69,14 @@ impl Surface {
+         }
+     }
+ 
++    pub fn sources(&self) -> Option<&[usize]> {
++        self.sources.as_deref()
++    }
++
+     pub fn clear(&mut self) {
++        if let Some(sources) = &mut self.sources {
++            sources.fill(0);
++        }
+         for cell in self.content.iter_mut() {
+             cell.ch = ' ';
+             cell.fg = None;
+@@ -140,6 +152,9 @@ impl Surface {
+                 break;
+             }
+ 
++            if let Some(sources) = &mut self.sources {
++                sources[start + col..start + (col + ch_width).min(max_cols)].fill(self.source_node);
++            }
+             if let Some(slot) = self.content.get_mut(start + col) {
+                 slot.ch = ch;
+                 if let Some(fg) = fg {
+@@ -192,6 +207,9 @@ impl Surface {
+             return;
+         }
+         let idx = y as usize * self.width as usize + x as usize;
++        if let Some(sources) = &mut self.sources {
++            sources[idx] = self.source_node;
++        }
+         if let Some(slot) = self.content.get_mut(idx) {
+             slot.ch = ch;
+             if let Some(fg) = fg {
+diff --git a/src/test_utils/mod.rs b/src/test_utils/mod.rs
+index 5f6f18e..c4c4842 100644
+--- a/src/test_utils/mod.rs
++++ b/src/test_utils/mod.rs
+@@ -171,7 +171,7 @@ where
+             break;
+         }
+     }
+-    paint_surface(
++    paint_surface::<false>(
+         &mut surface,
+         &mut images,
+         renderer.doc.inner.as_ref(),

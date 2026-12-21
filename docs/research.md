@@ -156,7 +156,7 @@ Do not start layer 3 until a concrete app needs more than layers 1 and 2. This t
 
 ## Voice mode and the command registry
 
-Deferred.
+**Updated 2026-12-21.** See [voice in the current view](voice.md), [provider research and costs](voice-research.md) and [two experiments](../experiments/voice/README.md). The original idea below remains for context. The current direction uses an on-demand session and a single Meissa tool, `code`. The registry describes actions to the agent and binds them to the SDK. Visibility, authorization and automation are independent. The always-on listener and separate model tools per action are superseded.
 
 Idea for later: a voice mode where the user drives the agent by voice, with shortcuts (a fixed phrase, a clap) and an always-on listener. The handler architecture makes it possible to give the agent more capabilities than the UI exposes while keeping everything accounted for.
 

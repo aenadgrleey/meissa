@@ -14,6 +14,7 @@
   <a href="docs/glossary.md">Glossary</a> ·
   <a href="docs/priorities.md">Priorities</a> ·
   <a href="docs/research.md">Research notes</a> ·
+  <a href="docs/voice.md">Voice mode experiments</a> ·
   <a href="LICENSE">Apache-2.0</a>
 </p>
 

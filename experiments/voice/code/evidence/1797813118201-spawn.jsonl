@@ -1,0 +1,12 @@
+{"ms":0,"event":"case","name":"spawn","phrase":"Попроси другого агента проверить по переписке с Димой, в каком городе и в какой день мы в итоге договорились встретиться.","model":"gemini-4-live","helper":"gemini-3.5-flash","dir":"runs/1797813118201-spawn"}
+{"ms":333,"event":"ready"}
+{"ms":8469,"event":"voice.code","source":"const chat = await meisa.chats.find(\"Дима\");\nawait meisa.agents.spawn({\n  harness: \"flash\",\n  task: \"В каком городе и в какой день мы в итоге договорились встретиться?\",\n  context: { chatId: chat.id }\n});"}
+{"ms":8472,"event":"spawn","id":"7573e798-bffe-4dfb-b7f2-7f3ec92d090c","harness":"flash","task":"В каком городе и в какой день мы в итоге договорились встретиться?","context":{"chatId":"5190665c-4d62-4bdd-bf77-55c2c07b04c5"}}
+{"ms":8472,"event":"tool","ok":true,"value":{"id":"7573e798-bffe-4dfb-b7f2-7f3ec92d090c","status":"queued"},"screen":"home"}
+{"ms":11868,"event":"turn","turn":1,"input":"Попроси другого агента проверить по переписке с Димой, в каком городе и в какой день мы в итоге договорились встретиться.","output":"Поручила агенту проверить переписку с Димой.","bytes":136320}
+{"ms":15466,"event":"failed","id":"7573e798-bffe-4dfb-b7f2-7f3ec92d090c","error":"Worker HTTP 503 UNAVAILABLE"}
+{"ms":15466,"event":"context.result","id":"7573e798-bffe-4dfb-b7f2-7f3ec92d090c","error":"Worker HTTP 503 UNAVAILABLE"}
+{"ms":16148,"event":"voice.code","source":"const chat = await meisa.chats.find(\"Дима\");\nawait meisa.agents.spawn({\n  harness: \"flash\",\n  task: \"В каком городе и в какой день мы в итоге договорились встретиться?\",\n  context: { chatId: chat.id }\n});"}
+{"ms":16149,"event":"tool","ok":false,"error":"Only one task per test session"}
+{"ms":20821,"event":"turn","turn":2,"input":"","output":"Не удалось запустить агента для проверки, повторная попытка недоступна.","bytes":198242}
+{"ms":20862,"event":"score","firstTry":true,"attempts":2,"screenOK":true,"spawnOK":true,"workerOK":false,"voiceOK":false,"ok":false}

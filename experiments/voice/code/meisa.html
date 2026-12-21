@@ -1,0 +1,14 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Meisa Agent</title><style>
+body{margin:0;color:var(--foreground,#18324c);font:14px/1.55 var(--font-sans,system-ui);text-align:center}
+main{max-width:560px;margin:auto}
+section{border:1px solid var(--border,#bfcad5);border-radius:var(--radius,10px);padding:11px 4px}
+b{display:block;font-size:16px;margin-bottom:3px}header{color:var(--muted-foreground,#425467);font-size:12px;margin-top:4px}
+#agent{margin:auto;width:75%;border-color:var(--chart-2,#16766d);background:color-mix(in srgb, var(--chart-2,#16766d) 7%,transparent)}
+.fork{width:52%;margin:auto;height:14px;border:solid var(--muted-foreground,#8394a5);border-width:1px 1px 0;border-radius:7px 7px 0 0}.stem{width:1px;height:14px;background:var(--muted-foreground,#8394a5);margin:auto}
+.split{display:grid;grid-template-columns:48% 48%;gap:4%;align-items:start}code{font-family:var(--font-mono,monospace);font-size:13px}.sdk{margin:8px auto 0;padding-top:6px;width:94%;border-top:1px solid var(--border,#c0ccd5)}@media(max-width:440px){body{font-size:13px}#agent{width:95%}code{font-size:12px}}
+</style><main>
+<section id="agent"><b>Meisa Agent</b>Личность и навыки<br>Долгосрочная память<br>История диалога<div class="sdk">Единственный инструмент <code>code</code><br><header>Meisa SDK · UI, чаты, <code>agents.spawn()</code></header></div></section>
+<div class="stem"></div><div class="fork"></div><div class="split">
+<section><b>Chat mode</b>Текст<br><header>Claude Code, Codex, Cursor</header></section>
+<section><b>Voice mode</b>Микрофон и речь<br><header>Gemini Live или GPT-Live 1.2*</header><div class="sdk">Visual State<br>UI State по запросу<br>Intents</div></section>
+</div><header style="margin-top:12px">* В GPT-Live 1.2 вызов code выполняет агент на стороне Meisa.</header></main></html>

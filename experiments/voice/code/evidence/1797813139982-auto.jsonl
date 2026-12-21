@@ -1,0 +1,12 @@
+{"ms":0,"event":"case","name":"auto","phrase":"Проанализируй всю переписку с Димой и скажи, в каком городе и в какой день мы в итоге договорились встретиться.","model":"gemini-4-live","helper":"gemini-3.5-flash","dir":"runs/1797813139982-auto"}
+{"ms":456,"event":"ready"}
+{"ms":8040,"event":"voice.code","source":"const chat = await meisa.chats.find('Дима');\nawait meisa.agents.spawn({\n  harness: \"flash\",\n  task: \"Проанализируй переписку и найди договоренность о встрече: город и дату.\",\n  context: { chatId: chat.id }\n});"}
+{"ms":8040,"event":"spawn","id":"4692a75b-fd0d-4eb5-b3ec-85efad2d142e","harness":"flash","task":"Проанализируй переписку и найди договоренность о встрече: город и дату.","context":{"chatId":"8b2907cc-4a74-49df-8aee-f241edc4a711"}}
+{"ms":8040,"event":"tool","ok":true,"value":{"id":"4692a75b-fd0d-4eb5-b3ec-85efad2d142e","status":"queued"},"screen":"home"}
+{"ms":10387,"event":"turn","turn":1,"input":"Проанализируй всю переписку с Димой и скажи, в каком городе и в какой день мы в итоге договорились встретиться.","output":"Запустила анализ переписки.","bytes":90242}
+{"ms":16986,"event":"failed","id":"4692a75b-fd0d-4eb5-b3ec-85efad2d142e","error":"Worker HTTP 503 UNAVAILABLE"}
+{"ms":16987,"event":"context.result","id":"4692a75b-fd0d-4eb5-b3ec-85efad2d142e","error":"Worker HTTP 503 UNAVAILABLE"}
+{"ms":17769,"event":"voice.code","source":"const chat = await meisa.chats.find('Дима');\nawait meisa.agents.spawn({\n  harness: \"flash\",\n  task: \"Проанализируй переписку и найди договоренность о встрече: город и дату.\",\n  context: { chatId: chat.id }\n});"}
+{"ms":17773,"event":"tool","ok":false,"error":"Only one task per test session"}
+{"ms":23296,"event":"turn","turn":2,"input":"","output":"Повторяю запрос, сервер временно недоступен.К сожалению, сейчас нельзя повторить анализ.","bytes":279364}
+{"ms":23330,"event":"score","firstTry":true,"attempts":2,"screenOK":true,"spawnOK":true,"workerOK":false,"voiceOK":false,"ok":false}
