@@ -92,9 +92,10 @@ impl AgentSession for Claude {
 
     async fn cancel(&self) -> Result<()> {
         let s = self.state.lock().unwrap();
-        let stop = s.active.as_ref().context("Claude is idle")?;
-        // Leave the slot occupied until the task drops its child process.
-        stop.send_replace(());
+        if let Some(stop) = &s.active {
+            // Leave the slot occupied until the task drops its child process.
+            stop.send_replace(());
+        }
         Ok(())
     }
 }
@@ -251,6 +252,7 @@ mod tests {
         session.cancel().await?;
         assert_eq!(stream.recv().await.unwrap().event, Event::Started);
         assert_eq!(stream.recv().await.unwrap().event, Event::Cancelled);
+        session.cancel().await?;
         Ok(())
     }
 

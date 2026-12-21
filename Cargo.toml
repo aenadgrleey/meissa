@@ -1,0 +1,5 @@
+[workspace]
+members = ["machine", "machine/session", "machine/openai", "machine/openai-auth", "machine/claude"]
+default-members = ["machine"]
+exclude = ["experiments"]
+resolver = "3"

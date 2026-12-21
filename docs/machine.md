@@ -1,6 +1,6 @@
 # Machine: first local agent
 
-Design snapshot, 2026-12-21. The [transport experiment](../experiments/agent-session/README.md) exercises the session interface. The Machine itself is still unimplemented. The first milestone is a terminal conversation that survives a restart. One agent has one tool, `exec`. The [direct probe](../experiments/openai-direct/README.md) tested sign-in and a synthetic tool result. It never ran a command or recovered a dialog.
+Design snapshot, 2026-12-21. The [transport experiment](../experiments/agent-session/README.md) exercises the session interface. The [Machine CLI](../machine/README.md) implements text-only OpenAI and Claude sessions with in-memory replay. SQLite, the agent loop and tools below are planned. The first milestone is a terminal conversation that survives a restart. One agent has one tool, `exec`. The [direct probe](../experiments/openai-direct/README.md) tested sign-in and a synthetic tool result. It never ran a command or recovered a dialog.
 
 Nash chose a provider-independent model, a single entry point for shell execution and one batch for all pending messages. The SQLite mapping, adapter choice and approval flow below are proposals.
 
@@ -53,7 +53,7 @@ Proposed implementation:
 
 - Each durable event carries a stable cursor. Save the projected record and the last applied cursor in one SQLite transaction. Deduplicate retries by session and cursor. A cursor is independent of the server's sync order.
 - Read from one ordered source for both replay and live updates. If the adapter has separate sources, buffer live events before reading history and reconcile their overlap by stable identity. Report a gap explicitly if the adapter cannot establish continuity. Never silently skip to the live tail.
-- The native session owns its history in Meissa. For a future Claude Code session, Claude's local transcript is authoritative for what it recorded. Keep the mapping to its session ID on the Machine. SQLite projects that history for Meissa. Before shipping this adapter, verify which messages, tool results and compaction events survive a restart and how live and stored identifiers correspond. Treat unrecoverable streaming deltas as display data.
+- The native session owns its history in Meissa. For a Claude Code session, Claude's local transcript is authoritative for what it recorded. Keep the mapping to its session ID on the Machine. SQLite projects that history for Meissa. Before shipping this adapter, verify which messages, tool results and compaction events survive a restart and how live and stored identifiers correspond. Treat unrecoverable streaming deltas as display data.
 - If a command could have executed before a disconnect, reconcile its result before continuing. A missing result leaves the outcome unknown. Resubscribing never resends a message or executes a command.
 
 ### Native session

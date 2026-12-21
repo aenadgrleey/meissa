@@ -1,6 +1,6 @@
 # Meissa architecture
 
-Status: working proposal. Nothing is built yet. For now this file covers only user dialogs with the agent: who takes part, where the data lives, and how it syncs. Experiments and longer-term intent are at the end.
+Status: working proposal. The [Machine CLI](../machine/README.md) supports local text sessions. Server sync and Remote are planned. For now this file covers only user dialogs with the agent: who takes part, where the data lives, and how it syncs. Experiments and longer-term intent are at the end.
 
 Terms are in [glossary.md](glossary.md).
 

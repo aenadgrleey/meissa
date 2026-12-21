@@ -131,9 +131,14 @@ async fn connect(backend: &str) -> Result<Box<dyn AgentSession>> {
 #[tokio::main]
 async fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
-    let backend = args
-        .next()
-        .context("Usage: session-cli <openai|claude> [--check]")?;
+    const USAGE: &str = "Usage: meissa <openai|claude> [--check]
+Send one message per line. Use /new for a fresh session or /exit to quit.
+--check sends two live requests to verify streaming, recall and replay.";
+    let backend = args.next().context(USAGE)?;
+    if matches!(backend.as_str(), "-h" | "--help") {
+        println!("{USAGE}");
+        return Ok(());
+    }
     let mode = args.next();
     ensure!(
         matches!(mode.as_deref(), None | Some("--check")) && args.next().is_none(),

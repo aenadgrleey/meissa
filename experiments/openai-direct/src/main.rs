@@ -1,4 +1,4 @@
-mod auth;
+use meissa_openai_auth as auth;
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::blocking::Client;
 use serde_json::{Value, json};

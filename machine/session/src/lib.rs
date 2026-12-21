@@ -1,4 +1,4 @@
-//! In-process session contract for the two transport experiments.
+//! Machine session contract and in-memory event log.
 use anyhow::{Result, ensure};
 pub use async_trait::async_trait;
 use std::sync::{Arc, Mutex};
@@ -36,8 +36,13 @@ pub struct Record {
 #[async_trait]
 pub trait AgentSession: Send + Sync {
     fn id(&self) -> SessionId;
+    /// Submit one nonempty batch. Wait for Finished, Cancelled or Failed
+    /// on the subscription before submitting another batch.
     async fn send(&self, messages: Vec<Message>) -> Result<()>;
+    /// Request cancellation of the active batch. Idle sessions ignore it.
     async fn cancel(&self) -> Result<()>;
+    /// Replay events strictly after a session-local cursor, then follow live.
+    /// None starts at the beginning. Unknown cursors are rejected.
     fn subscribe(&self, after: Option<Cursor>) -> Result<EventStream>;
 }
 

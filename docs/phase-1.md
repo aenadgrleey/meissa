@@ -12,6 +12,8 @@ See the [first local Machine milestone](machine.md) for the C4 design and accept
 
 ## Done
 
+- **Machine text sessions** (2026-12-21). The [CLI](../machine/README.md) uses one session interface for direct OpenAI and local Claude Code. Both passed the [transport experiment](../experiments/agent-session/README.md). Events are in memory. Tools and database recovery remain open.
+
 - **Repo layout** (Nash, 2026-12-20). `contracts/`, `core/`, `machine/`, `server/` (with `supabase/` and `powersync/`), `remote/android/`, `experiments/`, `docs/`.
 - **Sync experiment closed** (Nash, 2026-12-20). PowerSync with Rust and Kotlin clients met its targets on desktop. The code, its table and its sync stream were removed. The result is in architecture, experiment 1, and the code is in git history at `9c54ae3`. `meissa-dev` now has no tables and its PowerSync instance has an empty sync config.
 - **One tool through ACP** (experiment, 2026-12-20). Claude Code and Codex, driven through ACP on the user's own subscription, ran zero tools other than `code` in 120 task runs. Details in [experiments/acp-one-tool](../experiments/acp-one-tool/README.md).

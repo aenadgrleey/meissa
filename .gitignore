@@ -2,3 +2,4 @@ assets/generated/
 .DS_Store
 config/
 server/powersync/cli.yaml
+/target/

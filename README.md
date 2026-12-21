@@ -35,6 +35,10 @@ Meissa is meant to be the one AI app you live in: every conversation with any mo
 - **Proactive instead of crowded.** The agent knows what it can build, so it offers the right tool when it sees a pattern ("you log expenses often, want a tracker?"). That replaces menus full of features you might need one day.
 - **All your data in one place.** What you say in chat, what the tools record, and what the agent imports from other services land in one database. Messages are data like any other: the agent searches them the same way it reads a tracker. It keeps no separate memory note about you. The more it sees, the less you have to type.
 
+## Try the local CLI
+
+On macOS, run `cargo run --locked -- openai` or `cargo run --locked -- claude` from this directory. See [Machine](machine/README.md) for authentication, tests and current limits.
+
 ## How it is built
 
 Three parts. Details in [architecture.md](docs/architecture.md).

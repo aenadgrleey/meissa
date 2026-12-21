@@ -8,7 +8,3 @@ publish = false
 anyhow = "1"
 async-trait = "0.1"
 tokio = { version = "1", features = ["sync", "time", "rt-multi-thread", "macros"] }
-
-[workspace]
-members = ["openai", "claude", "cli"]
-resolver = "3"

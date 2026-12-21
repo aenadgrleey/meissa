@@ -1,5 +1,4 @@
-#[path = "../../../openai-direct/src/auth.rs"]
-mod auth;
+use meissa_openai_auth as auth;
 
 use agent_session::{
     AgentSession, Cursor, Event, EventLog, EventStream, Message, SessionId, async_trait,
@@ -221,6 +220,26 @@ mod tests {
         assert_eq!(events.recv().await.unwrap().event, Event::Started);
         assert_eq!(events.recv().await.unwrap().event, Event::Cancelled);
         assert!(session.state.lock().unwrap().history.is_empty());
+    }
+
+    #[tokio::test]
+    async fn streamed_text_matches_the_message_saved_for_followup() -> Result<()> {
+        let log = EventLog::new("test".into());
+        let mut events = log.subscribe(None)?;
+        for part in ["При", "вет"] {
+            let delta = json!({"type":"response.output_text.delta", "delta":part});
+            assert!(consume(delta, &log)?.is_none());
+            assert_eq!(
+                events.recv().await.unwrap().event,
+                Event::TextDelta(part.into())
+            );
+        }
+        let output = json!([{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Привет"}]}]);
+        let completed = json!({"type":"response.completed", "response":{"output":output}});
+        let (answer, history) = consume(completed, &log)?.unwrap();
+        assert_eq!(answer, "Привет");
+        assert_eq!(history, output.as_array().unwrap().as_slice());
+        Ok(())
     }
 
     #[test]
