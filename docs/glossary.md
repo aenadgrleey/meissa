@@ -10,7 +10,10 @@ One word per thing. If a doc, a chat or the code needs a new word, add it here f
 
 ## Conversations
 
-- **Dialog**: a conversation with the agent. Each dialog belongs to exactly one Machine, and only that Machine answers in it. If that Machine is off, new messages wait. Moving a dialog to another Machine is not designed yet.
+- **Dialog**: one conversation that can involve several agents. Each dialog belongs to exactly one Machine, and only that Machine answers in it. If that Machine is off, new messages wait. Moving a dialog to another Machine is not designed yet.
+- **DialogSegment**: a continuous part of a dialog handled by one agent. Every agent switch starts a new segment, even when returning to a previous agent. Switching twice without sending a message still creates two new segments.
+- **DialogOrchestrator**: the Machine component that observes the local event log, builds dialog projections, owns each dialog's queue and manages active segments.
+- **DialogStore**: the local interface for appending, reading and observing dialog events.
 
 ## Voice and views
 

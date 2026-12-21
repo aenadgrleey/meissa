@@ -89,6 +89,10 @@ The agent runs code on your computer with your files, the network and the whole 
 
 ## Later
 
+### User-installed provider plugins
+
+Let a user install a provider driver on a Machine and choose it when configuring an agent. The first milestone ships only built-in drivers. Keep the [provider boundary](machine.md#provider-extensibility) small. Decide how to package, isolate, version and grant access to plugins when we have a concrete third-party driver to support.
+
 ### Code generation from contracts
 
 `contracts/` holds JSON Schema and OpenAPI. Generating Rust and Kotlin from them, with CI checking freshness, is the plan, but JSON Schema code generators for Rust and Kotlin are weak, and there are only about five system record types so far. Hand-written types may be enough until there are more.

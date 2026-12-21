@@ -1,6 +1,6 @@
 # Meissa architecture
 
-Status: working proposal. The [Machine library](../machine/README.md) supports local text sessions. Server sync and Remote are planned. For now this file covers only user dialogs with the agent: who takes part, where the data lives, and how it syncs. Experiments and longer-term intent are at the end.
+Status: working proposal. The [Machine library](../machine/README.md) supports local text segments. Server sync and Remote are planned. For now this file covers only user dialogs with the agent: who takes part, where the data lives, and how it syncs. Experiments and longer-term intent are at the end.
 
 Terms are in [glossary.md](glossary.md).
 
@@ -53,7 +53,7 @@ Signing in plus receiving the key is pairing. A new Remote logs in as the same u
 
 **Each dialog belongs to one Machine.** The dialog stores its `machine_id`, and only that Machine answers. Machines are not interchangeable (a laptop and a home server have different files and tools), and one owner means two Machines never race for the same message. If the owner is off, new messages wait and the Remote says so. Moving a dialog to another Machine is left for later.
 
-**Session ownership.** Decided 2026-12-21. The [AgentSession contract](machine.md#long-lived-session-contract) exposes one stream for replay and live events. A run is the interval between lifecycle events within a session. It has no separate identity.
+**Segment ownership.** Decided 2026-12-21. The [DialogSegment contract](machine.md#dialog-segment-contract) exposes one stream for replay and live events. A run is the interval between lifecycle events within a segment. It has no separate identity.
 
 **Nothing is edited, everything is appended.** Dialogs, messages and run status are records in an append-only log. A correction is a new record. A run's state is a series of records (`run_started`, then `run_finished` or `run_failed`), never an updated row. Inside a dialog, records are ordered by `server_seq`, not by device clocks.
 

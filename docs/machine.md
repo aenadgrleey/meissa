@@ -1,6 +1,6 @@
 # Machine: first local agent
 
-Design snapshot, 2026-12-21. The [transport experiment](../experiments/agent-session/README.md) exercises the session interface. The [Machine library](../machine/README.md) implements text-only OpenAI and Claude sessions with in-memory replay. SQLite, the agent loop and tools below are planned. The first milestone is a terminal conversation that survives a restart. One agent has one tool, `exec`. The [direct probe](../experiments/openai-direct/README.md) tested sign-in and a synthetic tool result. It never ran a command or recovered a dialog.
+Design snapshot, 2026-12-21. The [transport experiment](../experiments/agent-session/README.md) exercises the segment interface. The [Machine library](../machine/README.md) implements text-only OpenAI and Claude segments with in-memory replay. SQLite, the agent loop and tools below are planned. The first milestone is a terminal conversation that survives a restart. One agent has one tool, `exec`. The [direct probe](../experiments/openai-direct/README.md) tested sign-in and a synthetic tool result. It never ran a command or recovered a dialog.
 
 Nash chose a provider-independent model, a single entry point for shell execution and one batch for all pending messages. The SQLite mapping, adapter choice and approval flow below are proposals.
 
@@ -8,78 +8,143 @@ Nash chose a provider-independent model, a single entry point for shell executio
 
 The user talks to Meissa. Meissa sends context to an LLM provider and runs approved commands on the user's Mac. The local build has one Rust process with a CLI and one SQLite database. Credentials stay in Keychain. The Server, sync and Android belong to the [wider system](architecture.md) and do not participate in this milestone.
 
+```mermaid
+flowchart TB
+    user["User"] <-->|Terminal| machine["Machine · Rust with local CLI"]
+    remote["Remote"] <-.->|Future sync| server["Server"]
+    server <-.->|Future sync| machine
+    machine <-->|Read and append| db[("Local SQLite")]
+    machine <-->|HTTPS| openai["OpenAI Responses API"]
+    machine <-->|Stream JSON| claude["Claude Code process"]
+```
+
 ## C4 level 3: components
 
 ```mermaid
 flowchart TB
     user["User"] <--> cli
     subgraph machine["Machine · one Rust process"]
-        cli["CLI"] <-->|messages, output, approval| runner["DialogRunner"]
-        runner <-->|read history, append events| db[("SQLite log")]
-        runner <-->|send, cancel, subscribe| session["AgentSession"]
-        native["Native session"] -. implements .-> session
-        native --> runtime["Runtime"]
-        runtime <-->|request, stream| provider["Provider"]
+        cli["CLI"] <-->|commands and events| store["DialogStore"]
+        sync["Sync · later"] <-.->|replicated events| store
+        store -->|history and new events| orchestrator["DialogOrchestrator · projections and queues"]
+        orchestrator -->|append progress and results| store
+        orchestrator -->|open| provider["Provider"]
+        provider -->|segment and events| orchestrator
+        orchestrator -->|send, cancel| segment["DialogSegment"]
+        segment -->|backfill and live events| orchestrator
+        claude["Claude adapter"] -. implements .-> provider
         openai["OpenAI adapter"] -. implements .-> provider
+        openai --> runtime["Native runtime · planned"]
         runtime <-->|call, result| exec["Exec"]
         exec <--> terminal["Terminal"]
     end
+    store <--> db[("Local SQLite")]
+    claude <-->|Stream JSON| binary["Claude Code process"]
     openai <-->|HTTPS| api["OpenAI Responses API"]
     terminal <-->|approved command, output| shell["Local shell"]
 ```
 
 ## C4 level 4: code boundaries
 
-### Long-lived session contract
+### Dialog orchestration and dispatch
 
-Decided with Nash, 2026-12-21. A dialog can outlive an agent session. An agent creates a session or resumes it by ID. The same subscription spans multiple batches and context compactions. There is no separate `Run` object, table or ID. The existing `run_started` and `run_finished` names describe events in the session.
+One long-lived orchestrator observes the Machine's local event log through `DialogStore`. Clients append commands and observe results through the store. The orchestrator exposes only its lifecycle to the host.
 
 ```rust
-trait AgentSession {
-    fn id(&self) -> SessionId;
-    async fn send(&self, messages: Vec<Message>) -> Result<()>;
-    async fn cancel(&self) -> Result<()>;
-    fn subscribe(&self, after: Option<Cursor>) -> Result<EventStream>;
+impl DialogOrchestrator {
+    pub async fn run(self, shutdown: CancellationToken) -> Result<()>;
 }
 ```
 
-`DialogRunner` subscribes once and serializes sends per dialog. A successful send acknowledges submission. The stream reports completion, cancellation or failure. Cancel targets the current work. Keep subsequent messages queued until the current work ends. Snapshot all pending messages in order for the next send. Keep batch selection in one function so a Machine setting can change it later.
+At startup, rebuild projections and resume outstanding work. Apply new events in order, including the orchestrator's own writes. Progress events update projections without triggering another send. Keep queues and active segments per dialog. Serialize decisions within a dialog while allowing other dialogs and cancellation requests to progress during generation.
 
-### Subscription and recovery
+Load a segment on demand. Persist progress and release the in-memory object when the dialog has no outstanding work. Preserve its logical ID. Recheck pending input on completion so a concurrent arrival cannot be lost. Shutting down the Machine is distinct from user cancellation.
 
-`subscribe(None)` starts with the first available event. A cursor belongs to one session and is exclusive. Replay and live delivery form a single ordered stream. No separate history call is needed.
+Once recovery, any required summary and the previous generation are complete, immediately take an ordered snapshot of all eligible pending messages for the active segment. Persist the selected message IDs before calling `DialogSegment::send` once. Reconcile uncertain submissions before retrying. Later arrivals wait for the next dispatch. There is no deliberate batching delay. Isolate selection in `select_batch` so a Machine setting can change the policy later.
 
-Implemented for text sessions: only accepted inputs and final answers carry opaque cursors. Live deltas and lifecycle notifications are transient. Claude can reload a saved, quiescent transcript using its session ID and path. OpenAI replay is in memory. See [recovery limits](../machine/README.md#replay-and-recovery).
+An agent switch separates batches. Never send messages from opposite sides of a switch together.
+
+The [local Machine experiment](../experiments/machine/README.md) commits `AnswerStarted { segment, messages }` or `SummaryStarted { segment, covers_up_to }` and a private driver checkpoint in one SQLite transaction. The network send happens after commit. A crash between these steps can leave even an unsent request awaiting reconciliation. The completion transaction pairs `Answer` or `Summary` with the resulting driver cursor. Only the driver reads checkpoint contents.
+
+### Provider extensibility
+
+An agent selects a configured provider instance by stable ID. Multiple instances can use the same driver with different accounts. Keep driver lookup in the provider registry and account settings, credentials and native history formats inside the adapter. The orchestrator uses the segment contract and declared capabilities. Adding a driver should require no changes to dialog scheduling or the event log.
+
+In the [WebSocket experiment](../experiments/openai-websocket/README.md), each OpenAI instance owns its connection pool. It uses the segment ID to select an idle connection and checks the saved cursor and native ID before continuing. The provider handles connection loss and the scope of `previous_response_id`. The orchestrator never sees sockets or response IDs.
+
+Register built-in drivers directly for the first milestone. [User-installed plugins](priorities.md#user-installed-provider-plugins) are deferred. The internal Rust traits can evolve freely until we need an external contract.
+
+### Opening a segment
+
+The [registry](../experiments/machine/src/registry.rs) resolves each configured instance once and keeps an `Arc<dyn Provider>`. OpenAI HTTP, Claude Code and the WebSocket experiment implement the same [contract](../machine/dialog-segment/src/lib.rs). The orchestrator asks the instance to open a segment for each batch or recovery attempt.
+
+```rust
+trait Provider: Send + Sync {
+    async fn open(&self, request: OpenSegment<'_>) -> Result<OpenedSegment, ProviderError>;
+}
+
+struct OpenedSegment {
+    segment: Box<dyn DialogSegment>,
+    events: EventStream,
+}
+```
+
+`OpenSegment` carries the logical segment ID, the saved driver checkpoint if any, and the local context needed for reconstruction. The driver owns native history and chooses how to use instructions, summaries and committed turns. Opening must never submit the pending batch.
+
+`OpenedSegment` supplies a control handle and one ordered stream. The provider attaches the reader and queues the replayable suffix before returning. A restored Claude transcript can replay unseen records. After a verified rebuild from completed turns, a fresh native segment starts with a new cursor sequence. A pending submission with no verifiable result stays unresolved. The driver cannot silently reset the cursor in that case. The caller should never have to inspect the transport, locate transcript files or decide how to format history.
+
+### Dialog segment contract
+
+The CLI appends dialog commands to the log. Each switch reserves a new [DialogSegment](glossary.md#conversations) ID. The orchestrator activates it after processing earlier messages and any required summary. Claude → OpenAI → Claude creates three distinct segments, even if OpenAI receives no messages. The first Claude segment stays closed. Restarting the Machine and recovering the active segment preserves its ID.
+
+A segment can span multiple message batches and context compactions. There is no separate `Run` object, table or ID. The [sync design](architecture.md) still uses `run_started` and `run_finished` for wire records. The local experiment has no sync layer.
+
+```rust
+trait DialogSegment {
+    fn id(&self) -> DialogSegmentId;
+    async fn send(&self, messages: Vec<Message>) -> Result<()>;
+    async fn cancel(&self) -> Result<()>;
+}
+```
+
+`DialogOrchestrator` consumes the returned stream and serializes sends per dialog. A successful send acknowledges submission. The stream reports completion, cancellation or failure. Cancel targets the current work.
+
+Adapters publish `Event::Failed(ProviderError)` on the same stream as the answer. Throttling may carry a relative delay, while a usage limit may include an absolute reset time. Cancellation is distinct. The orchestrator decides which queues to pause. A failed stream never grants permission to replay a request.
+
+### Replay and recovery
+
+Without a cursor, a restored transcript starts with the first available event. A cursor belongs to one segment and is exclusive. Replay and live delivery form a single ordered stream. No separate history call is needed.
+
+Implemented for text segments: only accepted inputs and final answers carry opaque cursors. Live deltas and lifecycle notifications are transient. Claude can reload a saved, quiescent transcript using its session ID and path. OpenAI replay is in memory. See [recovery limits](../machine/README.md#replay-and-recovery).
 
 Proposed persistence:
 
-- Each durable event carries a stable cursor. Save the projected record and the last applied cursor in one SQLite transaction. Deduplicate retries by session and cursor. A cursor is independent of the server's sync order.
+- Each durable event carries a stable cursor. Save the projected record and the last applied cursor in one SQLite transaction. Deduplicate retries by segment ID and cursor. A cursor is independent of the server's sync order.
 - Read from one ordered source for both replay and live updates. If the adapter has separate sources, buffer live events before reading history and reconcile their overlap by stable identity. Report a gap explicitly if the adapter cannot establish continuity. Never silently skip to the live tail.
-- The native session owns its history in Meissa. For a Claude Code session, Claude's local transcript is authoritative for what it recorded. Keep the mapping to its session ID on the Machine. SQLite projects that history for Meissa. Before shipping this adapter, verify which messages, tool results and compaction events survive a restart and how live and stored identifiers correspond. Treat unrecoverable streaming deltas as display data.
-- If a command could have executed before a disconnect, reconcile its result before continuing. A missing result leaves the outcome unknown. Resubscribing never resends a message or executes a command.
+- The native segment owns its history in Meissa. For a Claude Code session, Claude's local transcript is authoritative for what it recorded. Keep the mapping from segment ID to Claude session ID on the Machine. SQLite projects that history for Meissa. Before shipping this adapter, verify which messages, tool results and compaction events survive a restart and how live and stored identifiers correspond. Treat unrecoverable streaming deltas as display data.
+- If a command could have executed before a disconnect, reconcile its result before continuing. A missing result leaves the outcome unknown. Reopening never resends a message or executes a command.
 
-### Native session
+### Native segment
 
-- `Runtime` owns the loop. It passes Meissa messages and the sole tool definition to `Provider`. It waits for complete arguments, emits a tool call, receives its result and continues until a final answer or failure.
-- `Provider.stream(request)` yields Meissa events such as text deltas, complete tool calls, completion and failure. The adapter translates wire types and handles authentication. It has no database handle. Use a scripted provider for tests and try direct OpenAI first. The choice for the full product remains open.
-- `Exec` validates the command. `Terminal` is the sole shell entry point. Require independent review and explicit approval of the exact command and destination before execution. Route the approval request through the runner to the CLI. A denial returns a tool result without starting a process. Local execution only. The wider product requires [phone approval](priorities.md).
-- Agent instructions, provider, model and permissions belong to the Machine. Record the provider and model used for each batch. Whether editable provider profiles also live in SQLite is open.
+- `Runtime` owns the loop. It passes Meissa messages and the sole tool definition to the model client inside the native segment. It waits for complete arguments, emits a tool call, receives its result and continues until a final answer or failure.
+- The internal model client streams Meissa events such as text deltas, complete tool calls, completion and failure. The adapter translates wire types and handles authentication. It has no database handle. Use a scripted provider for tests and try direct OpenAI first. The choice for the full product remains open.
+- `Exec` validates the command. `Terminal` is the sole shell entry point. Require independent review and explicit approval of the exact command and destination before execution. Publish the approval request through the dialog log for the CLI. A denial returns a tool result without starting a process. Local execution only. The wider product requires [phone approval](priorities.md).
+- Agent instructions, provider, model and permissions belong to the Machine. Record the provider and model used for each batch. The experiment stores provider configuration in SQLite. Credential material stays outside the database.
 
 ### Proposed local log
 
-Each event belongs to a session. Use a local sequence for this offline prototype. The synced design uses server order. Keep provider payloads and credentials out of the shared record format.
+Each segment event carries its dialog and segment IDs. Use a local sequence for this offline prototype. The synced design uses server order. Keep provider payloads and credentials out of the shared record format.
 
 ```text
 message
-run_started { answers_up_to, provider, model }
+AnswerStarted { segment, messages }
 tool_call { call_id, name, command }
 tool_result { call_id, status, bounded_output, truncated }
 answer_chunk ...
-answer { text }
-run_finished
+Answer { text }
 ```
 
-Persist the call before dispatch and the result before continuing inference. A run may have zero or more call/result pairs. Commit the full answer and finish together. Rebuild context from messages, paired calls and results, and full answers. Exclude display chunks. A call missing its result after a crash has an unknown outcome. Never replay it automatically.
+Persist the call before dispatch and the result before continuing inference. A batch may have zero or more call/result pairs. The full answer completes the batch. Rebuild context from messages, paired calls and results, and full answers. Exclude display chunks. A call missing its result after a crash has an unknown outcome. Never replay it automatically.
 
 ## Acceptance demo
 
