@@ -35,6 +35,7 @@ async fn receive(stream: &mut EventStream, show: bool) -> Result<Reply> {
             .context("Session closed before completion")?;
         match record.event {
             Event::Started if !started => started = true,
+            Event::Accepted(_) if started && answer.is_none() => (),
             Event::TextDelta(text) if started && answer.is_none() => {
                 if show {
                     print_text(&text)?;
@@ -49,18 +50,14 @@ async fn receive(stream: &mut EventStream, show: bool) -> Result<Reply> {
                 if !show {
                     ensure!(streamed == text, "Deltas differ from answer");
                 }
-                answer = Some(text);
+                answer = Some((text, record.cursor.context("Missing answer cursor")?));
             }
             Event::Finished => {
-                let text = answer.context("Missing answer")?;
+                let (text, end) = answer.context("Missing answer")?;
                 if show {
                     println!();
                 }
-                return Ok(Reply {
-                    text,
-                    deltas,
-                    end: record.cursor,
-                });
+                return Ok(Reply { text, deltas, end });
             }
             Event::Cancelled => bail!("Cancelled"),
             Event::Failed(reason) => bail!("Session failed: {reason}"),
@@ -75,7 +72,7 @@ async fn ask(
     text: String,
     show: bool,
 ) -> Result<Reply> {
-    session.send(vec![Message { text }]).await?;
+    session.send(vec![Message::new(text)]).await?;
     tokio::select! {
         result = timeout(Duration::from_secs(180),receive(stream,show)) => match result {
             Ok(reply) => reply,
@@ -108,9 +105,20 @@ async fn check(session: &dyn AgentSession) -> Result<()> {
         "Recall failed"
     );
     let mut replay = session.subscribe(Some(first.end))?;
-    let copy = timeout(Duration::from_secs(2), receive(&mut replay, false)).await??;
+    let (user, copy) = timeout(Duration::from_secs(2), async {
+        (replay.recv().await, replay.recv().await)
+    })
+    .await?;
     ensure!(
-        copy.end == second.end && copy.text == second.text && copy.deltas == second.deltas,
+        matches!(
+            user.context("Missing replay input")?.event,
+            Event::Accepted(_)
+        ),
+        "Replay input mismatch"
+    );
+    let copy = copy.context("Missing replay answer")?;
+    ensure!(
+        copy.cursor == Some(second.end) && copy.event == Event::Answer(second.text),
         "Replay mismatch"
     );
     println!(
@@ -131,7 +139,7 @@ async fn connect(backend: &str) -> Result<Box<dyn AgentSession>> {
 #[tokio::main]
 async fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
-    const USAGE: &str = "Usage: meissa <openai|claude> [--check]
+    const USAGE: &str = "Usage: session-cli <openai|claude> [--check]
 Send one message per line. Use /new for a fresh session or /exit to quit.
 --check sends two live requests to verify streaming, recall and replay.";
     let backend = args.next().context(USAGE)?;

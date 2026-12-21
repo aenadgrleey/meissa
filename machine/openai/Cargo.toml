@@ -12,3 +12,6 @@ uuid = { version = "1", features = ["v4"] }
 agent-session = { path = "../session" }
 tokio = { version = "1", features = ["sync", "time", "rt-multi-thread", "macros"] }
 meissa-openai-auth = { path = "../openai-auth" }
+
+[features]
+local-test-server = []

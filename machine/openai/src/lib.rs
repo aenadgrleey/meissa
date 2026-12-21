@@ -26,14 +26,52 @@ async fn token() -> Result<String> {
     .await?
 }
 
+#[derive(Clone, Copy)]
+enum Endpoint {
+    ChatGpt,
+    #[cfg(feature = "local-test-server")]
+    Loopback(u16),
+}
+
+impl Endpoint {
+    async fn request(
+        self,
+        http: &Client,
+        method: reqwest::Method,
+        path: &str,
+    ) -> Result<reqwest::RequestBuilder> {
+        match self {
+            Self::ChatGpt => Ok(http
+                .request(method, format!("https://api.openai.com/v1/{path}"))
+                .bearer_auth(token().await?)),
+            #[cfg(feature = "local-test-server")]
+            Self::Loopback(port) => Ok(http
+                .request(method, format!("http://127.0.0.1:{port}/v1/{path}"))
+                .bearer_auth("fixture")),
+        }
+    }
+}
+
 pub async fn connect() -> Result<Box<dyn AgentSession>> {
-    let http = Client::builder()
+    open(Endpoint::ChatGpt, Client::builder()).await
+}
+
+#[cfg(feature = "local-test-server")]
+pub async fn connect_local(port: u16) -> Result<Box<dyn AgentSession>> {
+    open(Endpoint::Loopback(port), Client::builder().no_proxy()).await
+}
+
+async fn open(
+    endpoint: Endpoint,
+    builder: reqwest::ClientBuilder,
+) -> Result<Box<dyn AgentSession>> {
+    let http = builder
         .timeout(TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
-    let catalog: Value = http
-        .get("https://api.openai.com/v1/models")
-        .bearer_auth(token().await?)
+    let catalog: Value = endpoint
+        .request(&http, reqwest::Method::GET, "models")
+        .await?
         .send()
         .await?
         .error_for_status()?
@@ -48,6 +86,7 @@ pub async fn connect() -> Result<Box<dyn AgentSession>> {
         .context("No visible model")?
         .to_owned();
     Ok(Box::new(OpenAi {
+        endpoint,
         http,
         model,
         log: EventLog::new(uuid::Uuid::new_v4().to_string()),
@@ -56,6 +95,7 @@ pub async fn connect() -> Result<Box<dyn AgentSession>> {
 }
 
 struct OpenAi {
+    endpoint: Endpoint,
     http: Client,
     model: String,
     log: EventLog,
@@ -79,16 +119,16 @@ impl AgentSession for OpenAi {
     }
 
     async fn send(&self, messages: Vec<Message>) -> Result<()> {
-        ensure!(
-            !messages.is_empty() && messages.iter().all(|m| !m.text.trim().is_empty()),
-            "Empty input"
-        );
         let (cancel, mut cancelled) = watch::channel(false);
         let mut history = {
             let mut state = self.state.lock().unwrap();
             ensure!(state.cancel.is_none(), "Session busy");
+            self.log.validate_batch(&messages)?;
             state.cancel = Some(cancel);
             self.log.push(Event::Started);
+            for m in &messages {
+                self.log.push(Event::Accepted(m.clone()));
+            }
             state.history.clone()
         };
         history.extend(
@@ -96,6 +136,7 @@ impl AgentSession for OpenAi {
                 .into_iter()
                 .map(|m| json!({"role":"user","content":m.text})),
         );
+        let endpoint = self.endpoint;
         let (http, model, log, state) = (
             self.http.clone(),
             self.model.clone(),
@@ -106,7 +147,7 @@ impl AgentSession for OpenAi {
             let result = tokio::select! {
                 biased;
                 _ = cancelled.changed() => None,
-                response = stream(&http, &model, &history, &log) => Some(response),
+                response = stream(endpoint,&http, &model, &history, &log) => Some(response),
             };
             let mut state = state.lock().unwrap();
             state.cancel = None;
@@ -137,14 +178,15 @@ impl AgentSession for OpenAi {
 }
 
 async fn stream(
+    endpoint: Endpoint,
     http: &Client,
     model: &str,
     history: &[Value],
     log: &EventLog,
 ) -> Result<(String, Vec<Value>)> {
-    let mut res = http
-        .post("https://api.openai.com/v1/responses")
-        .bearer_auth(token().await?)
+    let mut res = endpoint
+        .request(http, reqwest::Method::POST, "responses")
+        .await?
         .json(&json!({"model":model,"store":false,"stream":true,"input":history}))
         .send()
         .await?
@@ -205,19 +247,22 @@ mod tests {
     #[tokio::test]
     async fn cancel_before_dispatch() {
         let session = OpenAi {
+            endpoint: Endpoint::ChatGpt,
             http: Client::new(),
             model: "test".into(),
             log: EventLog::new("test".into()),
             state: Default::default(),
         };
         let mut events = session.subscribe(None).unwrap();
-        let batch = vec![Message {
-            text: "test".into(),
-        }];
+        let batch = vec![Message::new("test")];
         session.send(batch.clone()).await.unwrap();
         assert!(session.send(batch).await.is_err());
         session.cancel().await.unwrap();
         assert_eq!(events.recv().await.unwrap().event, Event::Started);
+        assert!(matches!(
+            events.recv().await.unwrap().event,
+            Event::Accepted(_)
+        ));
         assert_eq!(events.recv().await.unwrap().event, Event::Cancelled);
         assert!(session.state.lock().unwrap().history.is_empty());
     }
@@ -253,47 +298,5 @@ mod tests {
         ] {
             assert!(consume(json!({"type":event}), &log).is_err());
         }
-    }
-
-    #[tokio::test]
-    #[ignore = "uses the signed-in ChatGPT subscription"]
-    async fn live_recall() -> Result<()> {
-        let session = connect().await?;
-        let challenge = uuid::Uuid::new_v4().to_string();
-        let mut events = session.subscribe(None)?;
-        for (text, expected) in [
-            (
-                format!(
-                    "Remember the following UUID for this chat only: {challenge}. Respond with only the word READY."
-                ),
-                "READY",
-            ),
-            (
-                "What was the UUID? Respond with only that exact UUID.".into(),
-                challenge.as_str(),
-            ),
-        ] {
-            session.send(vec![Message { text }]).await?;
-            let mut deltas = String::new();
-            let mut answered = false;
-            ensure!(events.recv().await.context("Closed")?.event == Event::Started);
-            loop {
-                let record = tokio::time::timeout(TIMEOUT, events.recv())
-                    .await?
-                    .context("Closed")?;
-                match record.event {
-                    Event::TextDelta(s) if !answered => deltas.push_str(&s),
-                    Event::Answer(s) if !answered => {
-                        ensure!(s.trim() == expected, "Unexpected answer");
-                        ensure!(s == deltas, "Missing or inconsistent streaming");
-                        answered = true;
-                    }
-                    Event::Finished if answered => break,
-                    Event::Failed(reason) => bail!("Request failed: {reason}"),
-                    _ => bail!("Unexpected event sequence"),
-                }
-            }
-        }
-        Ok(())
     }
 }

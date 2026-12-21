@@ -1,25 +1,44 @@
-//! Machine session contract and in-memory event log.
-use anyhow::{Result, ensure};
+//! Shared session contract. A cursor is a bookmark, never a delivery receipt.
+use anyhow::{Context, Result, ensure};
 pub use async_trait::async_trait;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
-use tokio::sync::watch;
+use tokio::sync::mpsc;
+use uuid::Uuid;
 
 pub type SessionId = String;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Message {
+    pub id: Uuid,
     pub text: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Cursor {
-    pub session: SessionId,
-    pub position: usize,
+impl Message {
+    pub fn new(text: impl Into<String>) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            text: text.into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Cursor(String);
+
+impl Cursor {
+    pub fn from_saved(value: String) -> Self {
+        Self(value)
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     Started,
+    Accepted(Message),
     TextDelta(String),
     Answer(String),
     Finished,
@@ -29,7 +48,8 @@ pub enum Event {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {
-    pub cursor: Cursor,
+    /// Only accepted messages and final answers can be replayed.
+    pub cursor: Option<Cursor>,
     pub event: Event,
 }
 
@@ -39,28 +59,32 @@ pub trait AgentSession: Send + Sync {
     /// Submit one nonempty batch. Wait for Finished, Cancelled or Failed
     /// on the subscription before submitting another batch.
     async fn send(&self, messages: Vec<Message>) -> Result<()>;
-    /// Request cancellation of the active batch. Idle sessions ignore it.
     async fn cancel(&self) -> Result<()>;
-    /// Replay events strictly after a session-local cursor, then follow live.
+    /// Replay strictly after a session-local cursor, then follow live.
     /// None starts at the beginning. Unknown cursors are rejected.
     fn subscribe(&self, after: Option<Cursor>) -> Result<EventStream>;
 }
 
-/// The log is authoritative for this process only. The watch channel wakes
-/// readers; it never carries the events, so coalesced notifications lose nothing.
+#[derive(Default)]
+struct State {
+    history: Vec<Record>,
+    positions: HashMap<Cursor, usize>,
+    subscribers: Vec<mpsc::UnboundedSender<Record>>,
+}
+
 #[derive(Clone)]
 pub struct EventLog {
     id: SessionId,
-    events: Arc<Mutex<Vec<Event>>>,
-    changed: watch::Sender<()>,
+    state: Arc<Mutex<State>>,
 }
+
+pub type EventStream = mpsc::UnboundedReceiver<Record>;
 
 impl EventLog {
     pub fn new(id: SessionId) -> Self {
         Self {
             id,
-            events: Default::default(),
-            changed: watch::channel(()).0,
+            state: Default::default(),
         }
     }
 
@@ -68,55 +92,71 @@ impl EventLog {
         self.id.clone()
     }
 
+    pub fn contains(&self, id: Uuid) -> bool {
+        let key = Cursor(format!("{}:{id}", self.id));
+        self.state.lock().unwrap().positions.contains_key(&key)
+    }
+
+    /// Reject the entire batch before a provider can observe any of it.
+    pub fn validate_batch(&self, messages: &[Message]) -> Result<()> {
+        ensure!(!messages.is_empty(), "Empty input");
+        let mut seen = HashSet::new();
+        for message in messages {
+            ensure!(!message.text.trim().is_empty(), "Blank input");
+            ensure!(
+                seen.insert(message.id) && !self.contains(message.id),
+                "Duplicate input ID"
+            );
+        }
+        Ok(())
+    }
+
     pub fn push(&self, event: Event) {
-        self.events.lock().unwrap().push(event);
-        self.changed.send_replace(());
+        let key = match &event {
+            Event::Accepted(message) => Some(message.id),
+            Event::Answer(_) => Some(Uuid::new_v4()),
+            _ => None,
+        };
+        self.publish(event, key);
+    }
+
+    pub fn answer(&self, id: Uuid, text: String) {
+        self.publish(Event::Answer(text), Some(id));
+    }
+
+    fn publish(&self, event: Event, key: Option<Uuid>) {
+        let cursor = key.map(|id| Cursor(format!("{}:{id}", self.id)));
+        let mut state = self.state.lock().unwrap();
+        let record = Record { cursor, event };
+        if let Some(cursor) = &record.cursor {
+            let next = state.history.len() + 1;
+            if let std::collections::hash_map::Entry::Vacant(entry) =
+                state.positions.entry(cursor.clone())
+            {
+                entry.insert(next);
+                state.history.push(record.clone());
+            } else {
+                return;
+            }
+        }
+        state
+            .subscribers
+            .retain(|tx| tx.send(record.clone()).is_ok());
     }
 
     pub fn subscribe(&self, after: Option<Cursor>) -> Result<EventStream> {
-        let changed = self.changed.subscribe();
-        let position = match after {
-            Some(c) => {
-                ensure!(
-                    c.session == self.id
-                        && (1..=self.events.lock().unwrap().len()).contains(&c.position),
-                    "Unknown session cursor"
-                );
-                c.position
-            }
+        // Register under the same lock as replay. No publisher can slip between them.
+        let mut state = self.state.lock().unwrap();
+        let start = match after {
             None => 0,
+            Some(c) => *state.positions.get(&c).context("Unknown session cursor")?,
         };
-        Ok(EventStream {
-            id: self.id(),
-            events: self.events.clone(),
-            changed,
-            position,
-        })
-    }
-}
-
-pub struct EventStream {
-    id: SessionId,
-    events: Arc<Mutex<Vec<Event>>>,
-    changed: watch::Receiver<()>,
-    position: usize,
-}
-
-impl EventStream {
-    pub async fn recv(&mut self) -> Option<Record> {
-        loop {
-            if let Some(event) = self.events.lock().unwrap().get(self.position).cloned() {
-                self.position += 1;
-                return Some(Record {
-                    cursor: Cursor {
-                        session: self.id.clone(),
-                        position: self.position,
-                    },
-                    event,
-                });
-            }
-            self.changed.changed().await.ok()?;
+        let (tx, rx) = mpsc::unbounded_channel();
+        for record in &state.history[start..] {
+            ensure!(tx.send(record.clone()).is_ok(), "Subscription closed");
         }
+        state.subscribers.push(tx);
+        Ok(rx)
     }
 }
 
@@ -125,68 +165,87 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn replay_and_live_share_a_cursor() {
+    async fn replay_skips_transient_events_and_then_follows_live() {
         let log = EventLog::new("one".into());
+        let mut live = log.subscribe(None).unwrap();
         log.push(Event::Started);
-        let mut first = log.subscribe(None).unwrap();
-        let cursor = first.recv().await.unwrap().cursor;
-        drop(first);
+        log.push(Event::Accepted(Message::new("hello")));
+        assert!(live.recv().await.unwrap().cursor.is_none());
+        let cursor = live.recv().await.unwrap().cursor.unwrap();
         log.push(Event::TextDelta("ok".into()));
-        let mut resumed = log.subscribe(Some(cursor)).unwrap();
-        log.push(Event::Answer("ok".into()));
+        let id = Uuid::new_v4();
+        log.answer(id, "ok".into());
         log.push(Event::Finished);
+        let mut replay = log
+            .subscribe(Some(Cursor::from_saved(cursor.as_str().into())))
+            .unwrap();
+        log.answer(id, "ok".into());
+        log.push(Event::Started);
         drop(log);
-        for position in 2..=4 {
-            assert_eq!(resumed.recv().await.unwrap().cursor.position, position);
+        assert_eq!(
+            replay.recv().await.unwrap().event,
+            Event::Answer("ok".into())
+        );
+        assert_eq!(replay.recv().await.unwrap().event, Event::Started);
+        assert!(replay.recv().await.is_none());
+    }
+
+    #[test]
+    fn batch_identity_is_independent_of_text() {
+        let log = EventLog::new("s".into());
+        let first = Message::new("a");
+        let mut edited = first.clone();
+        edited.text = "different".into();
+        assert!(
+            log.validate_batch(&[first.clone(), Message::new("a")])
+                .is_ok()
+        );
+        assert!(
+            log.validate_batch(&[first.clone(), edited.clone()])
+                .is_err()
+        );
+        log.push(Event::Accepted(first));
+        assert!(log.validate_batch(&[edited]).is_err());
+    }
+
+    #[tokio::test]
+    async fn subscribing_during_publication_never_loses_or_duplicates_a_record() {
+        let log = EventLog::new("s".into());
+        let writer = log.clone();
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let start = barrier.clone();
+        let handle = std::thread::spawn(move || {
+            start.wait();
+            for n in 0..500 {
+                writer.push(Event::Answer(n.to_string()));
+            }
+        });
+        barrier.wait();
+        let mut stream = log.subscribe(None).unwrap();
+        handle.join().unwrap();
+        drop(log);
+        for n in 0..500 {
+            assert_eq!(
+                stream.recv().await.unwrap().event,
+                Event::Answer(n.to_string())
+            );
         }
-        assert!(resumed.recv().await.is_none());
+        assert!(stream.recv().await.is_none());
     }
 
     #[test]
     fn rejects_foreign_and_missing_cursors() {
         let log = EventLog::new("one".into());
-        log.push(Event::Started);
-        for (id, position) in [("two", 1), ("one", 0), ("one", 2)] {
-            assert!(
-                log.subscribe(Some(Cursor {
-                    session: id.into(),
-                    position
-                }))
-                .is_err()
-            );
+        let other = EventLog::new("two".into());
+        let id = Uuid::new_v4();
+        for l in [&log, &other] {
+            l.answer(id, "same".into());
         }
-    }
-}
-
-#[cfg(test)]
-mod live_delivery {
-    use super::*;
-    use tokio::time::{Duration, timeout};
-
-    #[tokio::test]
-    async fn a_waiting_subscriber_and_a_slow_one_see_the_same_events() {
-        let log = EventLog::new("s".into());
-        let mut fast = log.subscribe(None).unwrap();
-        let mut slow = log.subscribe(None).unwrap();
-        let producer = tokio::spawn(async move {
-            tokio::task::yield_now().await;
-            log.push(Event::Started);
-            for i in 1..=1000 {
-                log.push(Event::TextDelta(i.to_string()));
-            }
-            log.push(Event::Finished);
-        });
-        timeout(Duration::from_secs(2), async {
-            let mut count = 0;
-            while let Some(event) = fast.recv().await {
-                count += 1;
-                assert_eq!(event.cursor.position, count);
-                assert_eq!(slow.recv().await.unwrap(), event);
-            }
-            assert_eq!(count, 1002);
-        })
-        .await
-        .unwrap();
-        producer.await.unwrap();
+        let cursor = other.subscribe(None).unwrap().try_recv().unwrap().cursor;
+        assert!(log.subscribe(cursor).is_err());
+        assert!(
+            log.subscribe(Some(Cursor::from_saved("unknown".into())))
+                .is_err()
+        );
     }
 }

@@ -1,0 +1,85 @@
+use agent_session::{Event, Message};
+use anyhow::{Context, Result, bail, ensure};
+
+#[tokio::test]
+#[ignore = "uses the current Claude Code subscription"]
+async fn live_recall() -> Result<()> {
+    let session = session_claude::connect().await?;
+    let mut stream = session.subscribe(None)?;
+    let nonce = uuid::Uuid::new_v4().to_string();
+    let prompts = [
+        format!("Memorize this UUID and reply only with the exact UUID: {nonce}"),
+        "Repeat the previous UUID exactly. Output only that UUID.".into(),
+    ];
+    for prompt in prompts {
+        session.send(vec![Message::new(prompt)]).await?;
+        let mut answer = None;
+        let mut text = String::new();
+        let mut count = 0;
+        assert_eq!(stream.recv().await.unwrap().event, Event::Started);
+        loop {
+            match stream.recv().await.unwrap().event {
+                Event::Accepted(_) => (),
+                Event::TextDelta(d) => {
+                    count += 1;
+                    text.push_str(&d);
+                }
+                Event::Answer(s) => {
+                    assert!(answer.replace(s).is_none());
+                }
+                Event::Finished => break,
+                Event::Failed(e) => bail!("{e}"),
+                _ => bail!("Unexpected event"),
+            }
+        }
+        ensure!(
+            text.trim() == nonce && answer.as_deref().map(str::trim) == Some(&nonce),
+            "Recall or stream mismatch"
+        );
+        eprintln!("Verified {count} text deltas and one matching answer");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "needs a completed two-turn text-only Claude test transcript"]
+async fn backfill() -> Result<()> {
+    use agent_session::Cursor;
+    let path = std::path::PathBuf::from(
+        std::env::var_os("MEISSA_TEST_TRANSCRIPT").context("Missing test transcript")?,
+    );
+    let id = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .context("Missing session ID")?
+        .to_owned();
+    let session = session_claude::resume(id.clone(), &path)?;
+    let mut stream = session.subscribe(None)?;
+    let mut replies = vec![];
+    while let Ok(record) = stream.try_recv() {
+        if matches!(record.event, Event::Answer(_)) {
+            replies.push(record);
+        }
+    }
+    ensure!(replies.len() == 2, "Expected two replies");
+    let saved = replies[0]
+        .cursor
+        .as_ref()
+        .context("Missing cursor")?
+        .as_str()
+        .to_owned();
+    drop(stream);
+    drop(session);
+    let restored = session_claude::resume(id, &path)?;
+    let mut after = restored.subscribe(Some(Cursor::from_saved(saved)))?;
+    ensure!(
+        matches!(after.try_recv()?.event, Event::Accepted(_)),
+        "Missing second input"
+    );
+    ensure!(
+        after.try_recv()? == replies[1],
+        "Missing reply or unstable cursor"
+    );
+    ensure!(after.try_recv().is_err(), "Duplicate reply");
+    Ok(())
+}

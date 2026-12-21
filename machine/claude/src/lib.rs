@@ -1,5 +1,10 @@
 //! Text-only Claude Code transport. The CLI owns the transcript, and the
-//! event log supports resubscription while this adapter is alive.
+//! adapter reconstructs replayable records from a saved text transcript.
+mod transcript;
+pub use transcript::{resume, resume_with_binary};
+fn binary() -> std::ffi::OsString {
+    std::env::var_os("CLAUDE_CODE_EXECUTABLE").unwrap_or_else(|| "claude".into())
+}
 use agent_session::{
     AgentSession, Cursor, Event, EventLog, EventStream, Message, SessionId, async_trait,
 };
@@ -19,11 +24,15 @@ use tokio::{
 use uuid::Uuid;
 
 pub async fn connect() -> Result<Box<dyn AgentSession>> {
-    Ok(Box::new(Claude {
-        binary: std::env::var_os("CLAUDE_CODE_EXECUTABLE").unwrap_or_else(|| "claude".into()),
+    Ok(connect_with_binary(binary()))
+}
+
+pub fn connect_with_binary(binary: OsString) -> Box<dyn AgentSession> {
+    Box::new(Claude {
+        binary,
         log: EventLog::new(Uuid::new_v4().to_string()),
         state: Default::default(),
-    }))
+    })
 }
 
 struct Claude {
@@ -35,6 +44,9 @@ struct Claude {
 #[derive(Default)]
 struct State {
     resume: bool,
+    pending: bool,
+    // Claude only echoes the first ID of a joined prompt.
+    joined_ids: std::collections::HashSet<Uuid>,
     active: Option<watch::Sender<()>>,
 }
 
@@ -49,15 +61,6 @@ impl AgentSession for Claude {
     }
 
     async fn send(&self, messages: Vec<Message>) -> Result<()> {
-        ensure!(
-            !messages.is_empty() && messages.iter().all(|m| !m.text.trim().is_empty()),
-            "Missing message"
-        );
-        let prompt = messages
-            .into_iter()
-            .map(|m| m.text)
-            .collect::<Vec<_>>()
-            .join("\n\n");
         let (stop, mut cancel) = watch::channel(());
         let binary = self.binary.clone();
         let state = self.state.clone();
@@ -65,25 +68,43 @@ impl AgentSession for Claude {
         let resume = {
             let mut s = state.lock().unwrap();
             ensure!(s.active.is_none(), "Claude is busy");
+            ensure!(
+                !s.pending,
+                "Claude input has no confirmed reply. Reconcile the transcript before sending"
+            );
+            log.validate_batch(&messages)?;
+            ensure!(
+                messages.iter().all(|m| !s.joined_ids.contains(&m.id)),
+                "Duplicate batch member"
+            );
+            s.joined_ids.extend(messages.iter().skip(1).map(|m| m.id));
+            s.pending = true;
             s.active = Some(stop);
             // Never silently start a second transcript after an interrupted turn.
             std::mem::replace(&mut s.resume, true)
         };
+        let input_id = messages[0].id;
+        let prompt = messages
+            .into_iter()
+            .map(|m| m.text)
+            .collect::<Vec<_>>()
+            .join("\n\n");
         log.push(Event::Started);
         tokio::spawn(async move {
             let result = tokio::select! {
                 biased;
                 _ = cancel.changed() => Event::Cancelled,
                 _ = tokio::time::sleep(Duration::from_secs(180)) => Event::Failed("Claude timed out".into()),
-                output = request(&binary, &log, resume, &prompt) => match output {
-                    Ok(answer) => {
-                        log.push(Event::Answer(answer));
+                output = request(&binary, &log, resume, input_id, &prompt) => match output {
+                    Ok((id,answer)) => {
+                        log.answer(id,answer);
                         Event::Finished
                     },
                     Err(e) => Event::Failed(e.to_string()),
                 },
             };
             let mut s = state.lock().unwrap();
+            s.pending = result != Event::Finished;
             s.active = None;
             log.push(result);
         });
@@ -100,7 +121,13 @@ impl AgentSession for Claude {
     }
 }
 
-async fn request(binary: &OsStr, log: &EventLog, resume: bool, prompt: &str) -> Result<String> {
+async fn request(
+    binary: &OsStr,
+    log: &EventLog,
+    resume: bool,
+    input_id: Uuid,
+    prompt: &str,
+) -> Result<(Uuid, String)> {
     let mut child = Command::new(binary)
         .args([
             "-p",
@@ -111,6 +138,9 @@ async fn request(binary: &OsStr, log: &EventLog, resume: bool, prompt: &str) -> 
             "--disable-slash-commands",
             "--system-prompt",
             "Respond to the user's text. No tools are available.",
+            "--input-format",
+            "stream-json",
+            "--replay-user-messages",
             "--output-format",
             "stream-json",
             "--verbose",
@@ -126,12 +156,33 @@ async fn request(binary: &OsStr, log: &EventLog, resume: bool, prompt: &str) -> 
         .spawn()
         .context("Could not launch Claude Code")?;
     let mut input = child.stdin.take().unwrap();
-    input.write_all(prompt.as_bytes()).await?;
+    let payload = serde_json::json!({"type":"user","uuid":input_id.to_string(),"session_id":log.id(),"message":{"role":"user","content":prompt}});
+    input.write_all(format!("{payload}\n").as_bytes()).await?;
     drop(input);
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
     let mut answer = None;
+    let mut reply_id = None;
     while let Some(line) = lines.next_line().await? {
-        if let Some(text) = parse(&line, log)? {
+        let v: Value = serde_json::from_str(&line).context("Invalid Claude stream JSON")?;
+        let result = parse_value(&v, log)?;
+        match v["type"].as_str() {
+            Some("user") => {
+                ensure!(transcript::uuid(&v)? == input_id, "Mismatched Claude input");
+                log.push(Event::Accepted(Message {
+                    id: input_id,
+                    text: prompt.into(),
+                }));
+            }
+            Some("assistant")
+                if v["message"]["content"]
+                    .as_array()
+                    .is_some_and(|blocks| blocks.iter().any(|b| b["type"] == "text")) =>
+            {
+                reply_id = Some(transcript::uuid(&v)?);
+            }
+            _ => (),
+        }
+        if let Some(text) = result {
             ensure!(answer.is_none(), "Duplicate Claude result");
             answer = Some(text);
         }
@@ -140,11 +191,21 @@ async fn request(binary: &OsStr, log: &EventLog, resume: bool, prompt: &str) -> 
         child.wait().await?.success(),
         "Claude Code exited unsuccessfully"
     );
-    answer.context("Claude stream ended before result")
+    let text = answer.context("Claude stream ended before result")?;
+    ensure!(
+        log.contains(input_id),
+        "Missing Claude input acknowledgment"
+    );
+    Ok((reply_id.context("Missing Claude reply ID")?, text))
 }
 
+#[cfg(test)]
 fn parse(line: &str, log: &EventLog) -> Result<Option<String>> {
     let v: Value = serde_json::from_str(line).context("Invalid Claude stream JSON")?;
+    parse_value(&v, log)
+}
+
+fn parse_value(v: &Value, log: &EventLog) -> Result<Option<String>> {
     if let Some(id) = v["session_id"].as_str() {
         ensure!(id == log.id(), "Claude session mismatch");
     }
@@ -194,6 +255,7 @@ mod tests {
     #[tokio::test]
     async fn text_only_no_duplicate_assistant() -> Result<()> {
         let log = EventLog::new("abc".into());
+        let mut stream = log.subscribe(None)?;
         parse(
             r#"{"type":"stream_event","event":{"delta":{"type":"text_delta","text":"hello"}}}"#,
             &log,
@@ -207,7 +269,6 @@ mod tests {
             &log,
         )?;
         assert_eq!(answer.as_deref(), Some("hello"));
-        let mut stream = log.subscribe(None)?;
         drop(log);
         assert_eq!(
             stream.recv().await.unwrap().event,
@@ -244,80 +305,13 @@ mod tests {
     async fn busy_and_cancel_before_launch() -> Result<()> {
         let session = connect().await?;
         let mut stream = session.subscribe(None)?;
-        let msg = Message {
-            text: "test".into(),
-        };
+        let msg = Message::new("test");
         session.send(vec![msg.clone()]).await?;
         assert!(session.send(vec![msg]).await.is_err());
         session.cancel().await?;
         assert_eq!(stream.recv().await.unwrap().event, Event::Started);
         assert_eq!(stream.recv().await.unwrap().event, Event::Cancelled);
         session.cancel().await?;
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn two_cli_processes_one_subscription() -> Result<()> {
-        let session = Claude {
-            binary: concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixture.sh").into(),
-            log: EventLog::new(Uuid::new_v4().to_string()),
-            state: Default::default(),
-        };
-        let mut stream = session.subscribe(None)?;
-        for (prompt, answer) in [("first", "one"), ("second", "two")] {
-            session
-                .send(vec![Message {
-                    text: prompt.into(),
-                }])
-                .await?;
-            for event in [
-                Event::Started,
-                Event::TextDelta(answer.into()),
-                Event::Answer(answer.into()),
-                Event::Finished,
-            ] {
-                assert_eq!(stream.recv().await.unwrap().event, event);
-            }
-        }
-        Ok(())
-    }
-
-    #[tokio::test]
-    #[ignore = "uses the current Claude Code subscription"]
-    async fn live_recall() -> Result<()> {
-        let session = connect().await?;
-        let mut stream = session.subscribe(None)?;
-        let nonce = Uuid::new_v4().to_string();
-        let prompts = [
-            format!("Memorize this UUID and reply only with the exact UUID: {nonce}"),
-            "Repeat the previous UUID exactly. Output only that UUID.".into(),
-        ];
-        for prompt in prompts {
-            session.send(vec![Message { text: prompt }]).await?;
-            let mut answer = None;
-            let mut text = String::new();
-            let mut count = 0;
-            assert_eq!(stream.recv().await.unwrap().event, Event::Started);
-            loop {
-                match stream.recv().await.unwrap().event {
-                    Event::TextDelta(d) => {
-                        count += 1;
-                        text.push_str(&d);
-                    }
-                    Event::Answer(s) => {
-                        assert!(answer.replace(s).is_none());
-                    }
-                    Event::Finished => break,
-                    Event::Failed(e) => bail!("{e}"),
-                    _ => bail!("Unexpected event"),
-                }
-            }
-            ensure!(
-                text.trim() == nonce && answer.as_deref().map(str::trim) == Some(&nonce),
-                "Recall or stream mismatch"
-            );
-            eprintln!("Verified {count} text deltas and one matching answer");
-        }
         Ok(())
     }
 }

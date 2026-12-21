@@ -208,6 +208,31 @@ pub fn access(http: &Client) -> Result<String> {
         .get(now(), || load_access(http))
 }
 
+fn refresh(http: &Client, endpoint: &str, old: &Value) -> Result<Value> {
+    let res = http
+        .post(endpoint)
+        .form(&[
+            ("grant_type", "refresh_token"),
+            ("client_id", field(old, "client_id")?),
+            ("refresh_token", field(old, "refresh_token")?),
+            ("resource", API),
+        ])
+        .send()?;
+    if !res.status().is_success() {
+        bail!("Refresh failed: {}", res.status())
+    }
+    let mut next: Value = res.json()?;
+    for k in ["scope", "id_token", "refresh_token"] {
+        if next[k].is_null() {
+            next[k] = old[k].clone()
+        }
+    }
+    for k in ["client_id", "subject"] {
+        next[k] = old[k].clone()
+    }
+    Ok(next)
+}
+
 fn load_access(http: &Client) -> Result<(String, u64)> {
     let mut data = match read("account")? {
         None => sign_in(http)?,
@@ -218,28 +243,7 @@ fn load_access(http: &Client) -> Result<(String, u64)> {
                     old["expires_at"].as_u64().context("No expiry")?,
                 ));
             }
-            let res = http
-                .post(TOKEN)
-                .form(&[
-                    ("grant_type", "refresh_token"),
-                    ("client_id", field(&old, "client_id")?),
-                    ("refresh_token", field(&old, "refresh_token")?),
-                    ("resource", API),
-                ])
-                .send()?;
-            if !res.status().is_success() {
-                bail!("Refresh failed: {}", res.status())
-            }
-            let mut next: Value = res.json()?;
-            for k in ["scope", "id_token", "refresh_token"] {
-                if next[k].is_null() {
-                    next[k] = old[k].clone()
-                }
-            }
-            for k in ["client_id", "subject"] {
-                next[k] = old[k].clone()
-            }
-            next
+            refresh(http, TOKEN, &old)?
         }
     };
     ensure!(
@@ -280,3 +284,6 @@ fn callback_binding() {
         assert!(callback(&format!("{path}{suffix}"), "s").is_err())
     }
 }
+
+#[cfg(test)]
+mod refresh_tests;

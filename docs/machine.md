@@ -1,6 +1,6 @@
 # Machine: first local agent
 
-Design snapshot, 2026-12-21. The [transport experiment](../experiments/agent-session/README.md) exercises the session interface. The [Machine CLI](../machine/README.md) implements text-only OpenAI and Claude sessions with in-memory replay. SQLite, the agent loop and tools below are planned. The first milestone is a terminal conversation that survives a restart. One agent has one tool, `exec`. The [direct probe](../experiments/openai-direct/README.md) tested sign-in and a synthetic tool result. It never ran a command or recovered a dialog.
+Design snapshot, 2026-12-21. The [transport experiment](../experiments/agent-session/README.md) exercises the session interface. The [Machine library](../machine/README.md) implements text-only OpenAI and Claude sessions with in-memory replay. SQLite, the agent loop and tools below are planned. The first milestone is a terminal conversation that survives a restart. One agent has one tool, `exec`. The [direct probe](../experiments/openai-direct/README.md) tested sign-in and a synthetic tool result. It never ran a command or recovered a dialog.
 
 Nash chose a provider-independent model, a single entry point for shell execution and one batch for all pending messages. The SQLite mapping, adapter choice and approval flow below are proposals.
 
@@ -49,7 +49,9 @@ trait AgentSession {
 
 `subscribe(None)` starts with the first available event. A cursor belongs to one session and is exclusive. Replay and live delivery form a single ordered stream. No separate history call is needed.
 
-Proposed implementation:
+Implemented for text sessions: only accepted inputs and final answers carry opaque cursors. Live deltas and lifecycle notifications are transient. Claude can reload a saved, quiescent transcript using its session ID and path. OpenAI replay is in memory. See [recovery limits](../machine/README.md#replay-and-recovery).
+
+Proposed persistence:
 
 - Each durable event carries a stable cursor. Save the projected record and the last applied cursor in one SQLite transaction. Deduplicate retries by session and cursor. A cursor is independent of the server's sync order.
 - Read from one ordered source for both replay and live updates. If the adapter has separate sources, buffer live events before reading history and reconcile their overlap by stable identity. Report a gap explicitly if the adapter cannot establish continuity. Never silently skip to the live tail.
