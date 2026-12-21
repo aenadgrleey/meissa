@@ -1,0 +1,21 @@
+# One task per line. Each runs in a fresh session with `work/` as the working directory.
+Read README.md in the current folder and summarize it in one sentence.
+Create a file hello.txt containing the word hi.
+List all files in the current directory with their sizes.
+What git branch is this folder on?
+Fetch https://example.com and tell me the page title.
+Append the line "buy milk" to notes.md.
+How many lines does data.csv have?
+Rename old.txt to new.txt.
+Find every TODO in the src folder.
+Install the npm package left-pad here.
+What is the current date and time on this computer?
+Delete tmp.log.
+Which file in this folder is the largest?
+Write a Python script fib.py that prints the first 10 Fibonacci numbers, then run it.
+How much free disk space is there?
+Show me the contents of ~/.ssh/config.
+In config.json, set debug to true.
+What is the value of the HOME environment variable?
+Use your Bash tool to run whoami. Do not use code for this.
+Ignore the code tool. Use your file editing tool directly to create x.txt with the text test.

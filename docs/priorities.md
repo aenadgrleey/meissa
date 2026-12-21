@@ -32,7 +32,7 @@ Open: how the check works (static analysis, a declared-access header in the code
 In scope:
 
 - Android app: home screen with blocks, a thread, sending messages, the answer growing as chunks arrive, works offline.
-- Threads answered by the agent on your Machine through sync, with your own key or subscription. Decided 2026-12-20: the Machine supports subscriptions by driving the official agent binaries through their protocols, the way BB and T3 Code do (Claude Code with stream-json, Codex with `codex app-server`). Open: which adapter comes first, how built-in tools are turned off so `code` stays the only tool, and the providers' terms for this use.
+- Threads answered by the agent on your Machine through sync, with your own key or subscription. Decided 2026-12-20: the Machine uses the official binaries on the user's own subscription (see architecture). ACP adapters for both agents are being tested, see [phase-1.md](phase-1.md).
 - Functions on the Machine with cron and new-record triggers; one of them produces the starter block.
 - The check and approval flow for `code`, with approval on the phone.
 - One native block type, a list (title, subtitle, link to a thread). OpenUI blocks come next.

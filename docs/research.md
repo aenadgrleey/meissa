@@ -184,6 +184,8 @@ Do now, because it is cheap: route every UI action through a named `Dispatch(nam
 
 ## The first mini-app plan
 
+See the [current proposal for mini-app actions and external agents](mini-app-cli.md) for the SDK and CLI design.
+
 **Superseded** by OpenUI and the Machine. Kept for the ideas on versioning, signing and sandboxing.
 
 ### Runtime and pipeline

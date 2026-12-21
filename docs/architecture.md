@@ -61,6 +61,10 @@ Signing in plus receiving the key is pairing. A new Remote logs in as the same u
 
 **Machine presence is events in the log.** Decided 2026-12-20. The Machine keeps one WebSocket open to the Server. The Server appends `machine_online` and `machine_offline` (reason `closed` or `timeout`) with `actor_kind = server` when that connection changes state, with a short delay so a flapping network does not flood the log. No heartbeat records, no timer on the Remote, and no mutable synced table for status, so the rule that sync moves only log records holds. PowerSync knows when clients connect, but only shows it in its dashboard logs, with no API or webhook, so it cannot be the source.
 
+**The agent runs on the user's own subscription, through the official binaries.** Decided 2026-12-20. The Machine starts the user's installed, unmodified `claude` or `codex` under the user's own login, the way BB and T3 Code do. It never reads, stores or forwards their tokens. Anthropic's terms allow an end user to sign in to the unmodified Claude Code binary with their own subscription. A product that offers Claude login, or routes requests through subscription credentials on behalf of users, is not allowed, and distributing Meissa as a product needs a fresh look at both providers' terms.
+
+**The Machine talks to agents through ACP.** Being tested, not yet decided: the Machine is an ACP client, and Claude Code and Codex come in through their ACP adapters (`claude-agent-acp`, `codex-acp`), which drive the official binaries. The `code` tool is an MCP server the Machine passes to each session. Experiment `experiments/acp-one-tool/` showed that both agents can be limited to `code` alone. Cost: Node on the Machine's computer for the adapters.
+
 **Only the log syncs.** Decided 2026-12-20. What the Server needs for itself, such as Machine public keys for checking tokens, lives in its own tables that are never synced. Facts users should see, such as a Machine being paired, go into the log as records.
 
 ## How a message travels
@@ -176,5 +180,6 @@ Directions, not designs. Each needs its own design before it is built. Earlier r
 - **OpenUI inside messages.** Certain. An answer can contain an interactive view (a chart, a form, buttons), and the Remote renders it in the dialog.
 - **One tool: code.** The agent has a single tool, `code`, with libraries for everything it needs. No other tools.
 - **[Voice in the current view](voice.md).** Enter voice on demand in an existing dialog. Share the agent definition, record history and SDK with chat. The Remote supplies the current screen, available actions and focus. A short script can act directly or delegate work through the SDK.
+- **[Mini-app SDK and CLI](mini-app-cli.md).** Declare state and actions once. Authorized external agents can use the same actions through a generic CLI, including data operations with the app closed and interactions with a specific live view.
 - **User data and user apps.** The agent collects the user's data into tables it can create itself. Users build their own small apps on that data.
 - **Sharing.** Share as much as possible: data, and access to the agent, so several people can talk in one dialog on one Machine. Nothing is decided.

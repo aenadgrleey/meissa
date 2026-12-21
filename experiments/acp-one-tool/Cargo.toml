@@ -1,0 +1,18 @@
+[package]
+name = "acp-one-tool"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "acp-probe"
+path = "src/probe.rs"
+
+[[bin]]
+name = "code-mcp"
+path = "src/code_mcp.rs"
+
+[dependencies]
+anyhow = "1"
+serde_json = "1"
+tokio = { version = "1", features = ["io-util", "macros", "process", "rt-multi-thread", "sync", "time", "fs"] }

@@ -37,6 +37,8 @@ The Machine is testing Claude Code and Codex through ACP. Cursor was a candidate
 
 ## Actions outlive buttons
 
+The [mini-app SDK and CLI proposal](mini-app-cli.md) describes how external agents can use these same actions, with or without a live view.
+
 A mini-app defines an action once, outside its components. A descriptor identifies the action, its argument schema, description, availability rule, required authority and handler. A component binds a control to that action. A voice request, a saved shortcut or an approved function can invoke the same handler. An agent may have useful actions with no visible control.
 
 Example: a user tries a lighting preset by tapping a button. They keep the preset, schedule it for evenings and hide the button. They can still ask for it by voice. Restoring the button recovers the same action. Changing the automation or revoking access is a separate operation.
