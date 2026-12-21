@@ -4,6 +4,8 @@ Status: working proposal. Nothing is built yet. For now this file covers only us
 
 Terms are in [glossary.md](glossary.md).
 
+See the [first local Machine milestone](machine.md) for the C4 design and acceptance demo. It explores direct provider access before sync and Android.
+
 ## The three parts
 
 - **Server.** Our backend with Postgres. Every device syncs through it. Today this is the `meissa-dev` Supabase project plus PowerSync Cloud.
@@ -50,6 +52,8 @@ Signing in plus receiving the key is pairing. A new Remote logs in as the same u
 **The Machine is almost always on.** It runs on your own computer, because a personal agent works with your own files and tools instead of a copy of them. When the computer sleeps, the Machine is unavailable and its dialogs wait. Keeping it available is the user's choice, not something we hide.
 
 **Each dialog belongs to one Machine.** The dialog stores its `machine_id`, and only that Machine answers. Machines are not interchangeable (a laptop and a home server have different files and tools), and one owner means two Machines never race for the same message. If the owner is off, new messages wait and the Remote says so. Moving a dialog to another Machine is left for later.
+
+**Session ownership.** Decided 2026-12-21. The [AgentSession contract](machine.md#long-lived-session-contract) exposes one stream for replay and live events. A run is the interval between lifecycle events within a session. It has no separate identity.
 
 **Nothing is edited, everything is appended.** Dialogs, messages and run status are records in an append-only log. A correction is a new record. A run's state is a series of records (`run_started`, then `run_finished` or `run_failed`), never an updated row. Inside a dialog, records are ordered by `server_seq`, not by device clocks.
 

@@ -1,0 +1,18 @@
+[package]
+name = "session-openai"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+jsonwebtoken = "9"
+rand = "0.8"
+reqwest = { version = "0.13", features = ["blocking", "json", "form"] }
+serde_json = "1"
+sha2 = "0.10"
+uuid = { version = "1", features = ["v4"] }
+security-framework = "3"
+agent-session = { path = ".." }
+tokio = { version = "1", features = ["sync", "time", "rt-multi-thread", "macros"] }

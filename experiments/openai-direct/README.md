@@ -14,6 +14,6 @@ Use `cargo test --locked` offline or `cargo run --locked` for a live probe. Live
 
 The login Keychain holds generic passwords under service `meissa.openai.direct`. Account `host` contains a stable JSON host URN. Account `account` contains one JSON token response plus the issued client ID, verified subject and Unix expiry in seconds. Read both via the macOS Security framework. A different binary may need Keychain approval. Keep these values local to the Machine and out of sync, logs and source control.
 
-The probe refreshes within 90 seconds of expiry. Run one process at a time to avoid conflicting token rotations. Before using this in the Machine, serialize refreshes, handle revocation and implement returning sign-in for the saved registration. The probe has no account switcher or sign-out UI.
+The shared auth helper caches the access token in process memory and refreshes within 90 seconds of expiry. Run one process at a time to avoid conflicting token rotations. Before using this in the Machine, serialize refreshes, handle revocation and implement returning sign-in for the saved registration. The probe has no account switcher or sign-out UI.
 
 [Registration](https://developers.openai.com/siwc/token-sharing-open-source/sign-in) · [Models and inference](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference) · [Account lifecycle](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions)

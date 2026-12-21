@@ -181,12 +181,42 @@ fn sign_in(http: &Client) -> Result<Value> {
     data["client_id"] = json!(id);
     Ok(data)
 }
+// Keep only the short-lived access token in process memory between requests.
+// Serialize reads and refreshes across sessions in this process.
+#[derive(Default)]
+struct AccessCache(Option<(String, u64)>);
+
+impl AccessCache {
+    fn get(&mut self, now: u64, load: impl FnOnce() -> Result<(String, u64)>) -> Result<String> {
+        if let Some((token, expiry)) = &self.0
+            && *expiry > now + 90
+        {
+            return Ok(token.clone());
+        }
+        self.0 = None;
+        let (token, expiry) = load()?;
+        self.0 = Some((token.clone(), expiry));
+        Ok(token)
+    }
+}
+
 pub fn access(http: &Client) -> Result<String> {
+    static CACHE: std::sync::Mutex<AccessCache> = std::sync::Mutex::new(AccessCache(None));
+    CACHE
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Access cache unavailable"))?
+        .get(now(), || load_access(http))
+}
+
+fn load_access(http: &Client) -> Result<(String, u64)> {
     let mut data = match read("account")? {
         None => sign_in(http)?,
         Some(old) => {
             if old["expires_at"].as_u64().unwrap_or(0) > now() + 90 {
-                return Ok(field(&old, "access_token")?.to_owned());
+                return Ok((
+                    field(&old, "access_token")?.to_owned(),
+                    old["expires_at"].as_u64().context("No expiry")?,
+                ));
             }
             let res = http
                 .post(TOKEN)
@@ -223,8 +253,24 @@ pub fn access(http: &Client) -> Result<String> {
     let token = field(&data, "access_token")?.to_owned();
     save("account", &data)?;
     eprintln!("Verified saved Meissa registration in Keychain.");
-    Ok(token)
+    Ok((token, data["expires_at"].as_u64().context("No expiry")?))
 }
+
+#[test]
+fn repeated_requests_use_memory_until_refresh_window() -> Result<()> {
+    let mut cache = AccessCache::default();
+    cache.get(0, || Ok(("first".into(), 200)))?;
+    for t in [1, 2, 109] {
+        assert_eq!(
+            cache.get(t, || panic!("unexpected Keychain read"))?,
+            "first"
+        );
+    }
+    assert!(cache.get(110, || bail!("refresh failed")).is_err());
+    assert_eq!(cache.get(111, || Ok(("second".into(), 400)))?, "second");
+    Ok(())
+}
+
 #[test]
 fn callback_binding() {
     let path = "/auth/callback?state=s&code=c&client_id=id";

@@ -8,6 +8,8 @@ Every item says who decided it. "Nash" means a decision Nash made. "Proposal" me
 
 Meissa as the one AI app you live in. The Android home screen shows blocks the user builds with the agent ("what to do now", "unfinished work") instead of a chat list. Threads are answered by the agent on the user's own Machine, through sync, with the user's own subscription. Agent-written code runs only after the user approves it on the phone.
 
+See the [first local Machine milestone](machine.md) for the C4 design and acceptance demo. It explores direct provider access before sync and Android.
+
 ## Done
 
 - **Repo layout** (Nash, 2026-12-20). `contracts/`, `core/`, `machine/`, `server/` (with `supabase/` and `powersync/`), `remote/android/`, `experiments/`, `docs/`.
