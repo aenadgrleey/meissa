@@ -1,5 +1,5 @@
-use agent_session::{AgentSession, Cursor, Event, EventStream, Message};
 use anyhow::{Context, Result, bail, ensure};
+use dialog_segment::{Cursor, DialogSegment, Event, EventStream, Message, OpenedSegment};
 use std::{
     io::{self, IsTerminal, Write},
     time::Duration,
@@ -32,7 +32,7 @@ async fn receive(stream: &mut EventStream, show: bool) -> Result<Reply> {
         let record = stream
             .recv()
             .await
-            .context("Session closed before completion")?;
+            .context("Segment closed before completion")?;
         match record.event {
             Event::Started if !started => started = true,
             Event::Accepted(_) if started && answer.is_none() => (),
@@ -60,41 +60,42 @@ async fn receive(stream: &mut EventStream, show: bool) -> Result<Reply> {
                 return Ok(Reply { text, deltas, end });
             }
             Event::Cancelled => bail!("Cancelled"),
-            Event::Failed(reason) => bail!("Session failed: {reason}"),
+            Event::Failed(reason) => bail!("Segment failed: {reason}"),
             _ => bail!("Unexpected event order"),
         }
     }
 }
 
 async fn ask(
-    session: &dyn AgentSession,
+    segment: &dyn DialogSegment,
     stream: &mut EventStream,
     text: String,
     show: bool,
 ) -> Result<Reply> {
-    session.send(vec![Message::new(text)]).await?;
+    segment.send(vec![Message::new(text)]).await?;
     tokio::select! {
         result = timeout(Duration::from_secs(180),receive(stream,show)) => match result {
             Ok(reply) => reply,
-            Err(_) => {session.cancel().await?; bail!("Timed out");}
+            Err(_) => {segment.cancel().await?; bail!("Timed out");}
         },
         _ = tokio::signal::ctrl_c() => {
-            session.cancel().await?;
+            segment.cancel().await?;
             bail!("Cancellation requested");
         }
     }
 }
 
-async fn check(session: &dyn AgentSession) -> Result<()> {
+async fn check(opened: OpenedSegment) -> Result<()> {
+    let segment = opened.segment.as_ref();
     let token = uuid::Uuid::new_v4().to_string();
-    let mut live = session.subscribe(None)?;
-    let first = ask(session, &mut live, format!("Remember this test UUID for the next message: {token}. Reply only with the UUID, no formatting."), false).await?;
+    let mut live = opened.events;
+    let first = ask(segment, &mut live, format!("Remember this test UUID for the next message: {token}. Reply only with the UUID, no formatting."), false).await?;
     ensure!(
         first.text.trim() == token && first.deltas > 0,
         "First response mismatch"
     );
     let second = ask(
-        session,
+        segment,
         &mut live,
         "Repeat the previous test UUID exactly. No other text.".into(),
         false,
@@ -104,7 +105,8 @@ async fn check(session: &dyn AgentSession) -> Result<()> {
         second.text.trim() == token && second.deltas > 0,
         "Recall failed"
     );
-    let mut replay = session.subscribe(Some(first.end))?;
+    live.seek(Some(first.end))?;
+    let mut replay = live;
     let (user, copy) = timeout(Duration::from_secs(2), async {
         (replay.recv().await, replay.recv().await)
     })
@@ -128,10 +130,10 @@ async fn check(session: &dyn AgentSession) -> Result<()> {
     Ok(())
 }
 
-async fn connect(backend: &str) -> Result<Box<dyn AgentSession>> {
+async fn connect(backend: &str) -> Result<OpenedSegment> {
     match backend {
-        "openai" => session_openai::connect().await,
-        "claude" => session_claude::connect().await,
+        "openai" => segment_openai::connect().await,
+        "claude" => segment_claude::connect().await,
         _ => bail!("Choose openai or claude"),
     }
 }
@@ -140,7 +142,7 @@ async fn connect(backend: &str) -> Result<Box<dyn AgentSession>> {
 async fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     const USAGE: &str = "Usage: session-cli <openai|claude> [--check]
-Send one message per line. Use /new for a fresh session or /exit to quit.
+Send one message per line. Use /new for a fresh segment or /exit to quit.
 --check sends two live requests to verify streaming, recall and replay.";
     let backend = args.next().context(USAGE)?;
     if matches!(backend.as_str(), "-h" | "--help") {
@@ -152,11 +154,14 @@ Send one message per line. Use /new for a fresh session or /exit to quit.
         matches!(mode.as_deref(), None | Some("--check")) && args.next().is_none(),
         "Expected only --check or no option"
     );
-    let mut session = connect(&backend).await?;
+    let opened = connect(&backend).await?;
     if mode.is_some() {
-        return check(session.as_ref()).await;
+        return check(opened).await;
     }
-    let mut live = session.subscribe(None)?;
+    let OpenedSegment {
+        mut segment,
+        events: mut live,
+    } = opened;
     let interactive = io::stdin().is_terminal();
     loop {
         if interactive {
@@ -167,12 +172,14 @@ Send one message per line. Use /new for a fresh session or /exit to quit.
             break;
         }
         if line.trim() == "/new" {
-            session = connect(&backend).await?;
-            live = session.subscribe(None)?;
+            OpenedSegment {
+                segment,
+                events: live,
+            } = connect(&backend).await?;
             continue;
         }
         if !line.trim().is_empty() {
-            ask(session.as_ref(), &mut live, line.trim().to_owned(), true).await?;
+            ask(segment.as_ref(), &mut live, line.trim().to_owned(), true).await?;
         }
     }
     Ok(())

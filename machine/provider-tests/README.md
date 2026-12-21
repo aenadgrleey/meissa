@@ -2,9 +2,9 @@
 
 Run `cargo test --workspace --locked --offline` from the repository root after fetching the dependencies. The integration suite alone runs with `cargo test --locked --offline -p provider-tests`. Install the official `claude` executable on PATH. The suite was verified with Claude Code 2.1.330 on macOS. Tests need loopback networking and permission to start local processes. They do not require a provider account.
 
-## Common session contract
+## Common provider contract
 
-[providers.rs](tests/providers.rs) runs the same scenarios against every registered session. A factory returns a fixture owner and a real adapter behind `Box<dyn AgentSession>`. The owner keeps the temporary directory and server alive. Register another implementation with `contract!(name, factory)`. The shared scenarios check:
+[providers.rs](tests/providers.rs) runs the same scenarios against every registered segment adapter. A factory returns a fixture owner and an `OpenedSegment` from `Provider::open`. The same stream carries replay and live records. The diagnostic `replay-check` feature also checks in-memory cursors without adding methods to the control handle. The owner keeps the temporary directory and server alive. Register another implementation with `contract!(name, factory)`. The shared scenarios check:
 
 - ordered input and streaming, two-turn recall, replay after a cursor and subsequent live delivery
 - duplicate IDs, invalid input, unknown cursors and overlapping sends

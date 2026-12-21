@@ -1,4 +1,4 @@
-# AgentSession CLI experiment
+# DialogSegment CLI experiment
 
 This standalone client uses the [Machine libraries](../../machine/README.md). The original prototype is archived in commit `5b06edb`.
 
@@ -6,11 +6,11 @@ This standalone client uses the [Machine libraries](../../machine/README.md). Th
 
 From the repository root, run `cargo run --locked --manifest-path experiments/agent-session/Cargo.toml -- openai`. Use `claude` as the last argument for Claude Code. The default executable is `claude`. Set `CLAUDE_CODE_EXECUTABLE` to select a signed-in CLI profile.
 
-Keep the process open. Type `/new` to start another session with fresh context or `/exit` to quit. Ctrl+C during generation requests cancellation and exits. Each live request consumes subscription usage.
+Keep the process open. Type `/new` to start another segment with fresh context or `/exit` to quit. Ctrl+C during generation requests cancellation and exits. Each live request consumes subscription usage.
 
 ## Check
 
-Run `cargo test --locked --offline --manifest-path experiments/agent-session/Cargo.toml` after dependencies are cached. The offline CLI test runs the installed Claude Code against a temporary local Messages endpoint. It checks conversation continuity and a fresh session without contacting a provider.
+Run `cargo test --locked --offline --manifest-path experiments/agent-session/Cargo.toml` after dependencies are cached. The offline CLI test runs the installed Claude Code against a temporary local Messages endpoint. It checks conversation continuity and a fresh segment without contacting a provider.
 
 Append `--check` after the provider name for a live check. The client asks for a random UUID twice, checks that the second prompt can omit it, compares the streamed text with both final answers and replays the second reply from the first reply's cursor.
 

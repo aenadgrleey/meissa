@@ -74,6 +74,24 @@ async fn respond(
     let input = body["input"].as_array().unwrap();
     let prompt = input.last().unwrap()["content"].as_str().unwrap();
     let text = match prompt {
+        "quota" => {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(json!({"error":{
+                    "code":"subscription_sharing_usage_limit_exceeded", "resets_at":1820000000,
+                    "message":"private failure detail"
+                }})),
+            )
+                .into_response();
+        }
+        "throttle" => {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                [("retry-after", "7")],
+                Json(json!({"error":{"code":"rate_limit_exceeded","retry_after":40}})),
+            )
+                .into_response();
+        }
         "http-error" => {
             return (StatusCode::TOO_MANY_REQUESTS, "private failure detail").into_response();
         }
@@ -100,6 +118,12 @@ async fn respond(
         "stall" => Body::from_stream(
             stream::once(async move { Ok::<_, Infallible>(first) }).chain(stream::pending()),
         ),
+        "overflow" => Body::from(format!(
+            "data: {}\n\n",
+            json!({"type":"response.failed","response":{
+                "error":{"code":"context_length_exceeded","message":"private failure detail"}
+            }})
+        )),
         "truncated" => Body::from(first),
         "malformed" => Body::from(format!("{first}data: {{bad json}}\n\n")),
         "failed" => Body::from(format!("{first}data: {{\"type\":\"response.failed\"}}\n\n")),

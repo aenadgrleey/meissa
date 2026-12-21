@@ -1,5 +1,5 @@
 [package]
-name = "session-openai"
+name = "segment-openai"
 version = "0.1.0"
 edition = "2024"
 publish = false
@@ -9,7 +9,7 @@ anyhow = "1"
 reqwest = { version = "0.13", features = ["blocking", "json", "form"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
-agent-session = { path = "../session" }
+dialog-segment = { path = "../dialog-segment" }
 tokio = { version = "1", features = ["sync", "time", "rt-multi-thread", "macros"] }
 meissa-openai-auth = { path = "../openai-auth" }
 

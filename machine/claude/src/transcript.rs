@@ -1,31 +1,37 @@
 //! Read only a caller-selected, quiescent Claude Code text session.
 use super::*;
+use dialog_segment::Cursor;
 use std::{
     io::{BufRead, BufReader},
     path::Path,
 };
 
-pub fn resume(id: SessionId, path: &Path) -> Result<Box<dyn AgentSession>> {
-    resume_with_binary(id, path, binary())
+pub fn resume(id: DialogSegmentId, path: &Path, after: Option<Cursor>) -> Result<OpenedSegment> {
+    resume_with_binary(id, path, binary(), after)
 }
 
 pub fn resume_with_binary(
-    id: SessionId,
+    id: DialogSegmentId,
     path: &Path,
     binary: OsString,
-) -> Result<Box<dyn AgentSession>> {
+    after: Option<Cursor>,
+) -> Result<OpenedSegment> {
     let log = EventLog::new(id);
     let file = std::fs::File::open(path).context("Missing Claude transcript")?;
     let pending = restore(&log, BufReader::new(file))?;
-    Ok(Box::new(Claude {
-        binary,
-        log,
-        state: Arc::new(Mutex::new(State {
-            resume: true,
-            pending,
-            ..State::default()
-        })),
-    }))
+    Ok(OpenedSegment {
+        events: log.subscribe(after)?,
+        segment: Box::new(Claude {
+            prompt: String::new(),
+            binary,
+            log,
+            state: Arc::new(Mutex::new(State {
+                resume: true,
+                pending,
+                ..State::default()
+            })),
+        }),
+    })
 }
 
 pub(super) fn uuid(v: &Value) -> Result<Uuid> {

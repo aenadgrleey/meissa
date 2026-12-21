@@ -1,12 +1,14 @@
-use agent_session::{Event, Message};
 use anyhow::{Context, Result, bail, ensure};
+use dialog_segment::{Event, Message, OpenedSegment};
 
 #[tokio::test]
 #[ignore = "uses the signed-in ChatGPT subscription"]
 async fn live_recall() -> Result<()> {
-    let session = session_openai::connect().await?;
+    let OpenedSegment {
+        segment,
+        mut events,
+    } = segment_openai::connect().await?;
     let challenge = uuid::Uuid::new_v4().to_string();
-    let mut events = session.subscribe(None)?;
     for (text, expected) in [
         (
             format!(
@@ -19,7 +21,7 @@ async fn live_recall() -> Result<()> {
             challenge.as_str(),
         ),
     ] {
-        session.send(vec![Message::new(text)]).await?;
+        segment.send(vec![Message::new(text)]).await?;
         let mut deltas = String::new();
         let mut answered = false;
         ensure!(events.recv().await.context("Closed")?.event == Event::Started);

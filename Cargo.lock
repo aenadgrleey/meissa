@@ -3,16 +3,6 @@
 version = 4
 
 [[package]]
-name = "agent-session"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "tokio",
- "uuid",
-]
-
-[[package]]
 name = "android_system_properties"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -260,6 +250,18 @@ name = "deranged"
 version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
+
+[[package]]
+name = "dialog-segment"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
 
 [[package]]
 name = "digest"
@@ -967,15 +969,16 @@ dependencies = [
 name = "provider-tests"
 version = "0.1.0"
 dependencies = [
- "agent-session",
  "anyhow",
  "axum",
+ "dialog-segment",
  "futures-util",
+ "segment-claude",
+ "segment-openai",
  "serde_json",
- "session-claude",
- "session-openai",
  "tempfile",
  "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -1314,6 +1317,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "segment-claude"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dialog-segment",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "segment-openai"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dialog-segment",
+ "meissa-openai-auth",
+ "reqwest",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1383,30 +1410,6 @@ dependencies = [
  "itoa",
  "ryu",
  "serde",
-]
-
-[[package]]
-name = "session-claude"
-version = "0.1.0"
-dependencies = [
- "agent-session",
- "anyhow",
- "serde_json",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "session-openai"
-version = "0.1.0"
-dependencies = [
- "agent-session",
- "anyhow",
- "meissa-openai-auth",
- "reqwest",
- "serde_json",
- "tokio",
- "uuid",
 ]
 
 [[package]]

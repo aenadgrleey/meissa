@@ -37,7 +37,7 @@ Meissa is meant to be the one AI app you live in: every conversation with any mo
 
 ## Try the experimental CLI
 
-The [experimental CLI](experiments/agent-session/README.md) runs text sessions with OpenAI or Claude Code on macOS.
+The [experimental CLI](experiments/agent-session/README.md) runs text segments with OpenAI or Claude Code on macOS.
 
 ## How it is built
 

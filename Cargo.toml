@@ -1,4 +1,4 @@
 [workspace]
-members = ["machine/session", "machine/openai", "machine/openai-auth", "machine/claude", "machine/provider-tests"]
+members = ["machine/dialog-segment", "machine/openai", "machine/openai-auth", "machine/claude", "machine/provider-tests"]
 exclude = ["experiments"]
 resolver = "3"

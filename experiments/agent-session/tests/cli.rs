@@ -4,7 +4,7 @@ use std::{
 };
 
 #[tokio::test]
-async fn replay_then_new_session_without_network() -> anyhow::Result<()> {
+async fn replay_then_new_segment_without_network() -> anyhow::Result<()> {
     let server = provider_tests::ClaudeServer::start().await?;
     let mut child = Command::new(env!("CARGO_BIN_EXE_session-cli"))
         .arg("claude")

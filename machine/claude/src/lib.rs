@@ -1,14 +1,17 @@
 //! Text-only Claude Code transport. The CLI owns the transcript, and the
 //! adapter reconstructs replayable records from a saved text transcript.
+mod error;
 mod transcript;
+use dialog_segment::ProviderError;
 pub use transcript::{resume, resume_with_binary};
 fn binary() -> std::ffi::OsString {
     std::env::var_os("CLAUDE_CODE_EXECUTABLE").unwrap_or_else(|| "claude".into())
 }
-use agent_session::{
-    AgentSession, Cursor, Event, EventLog, EventStream, Message, SessionId, async_trait,
-};
 use anyhow::{Context, Result, bail, ensure};
+use dialog_segment::{
+    DialogSegment, DialogSegmentId, Event, EventLog, Message, OpenSegment, OpenedSegment,
+    async_trait,
+};
 use serde_json::Value;
 use std::{
     ffi::{OsStr, OsString},
@@ -23,19 +26,66 @@ use tokio::{
 };
 use uuid::Uuid;
 
-pub async fn connect() -> Result<Box<dyn AgentSession>> {
-    Ok(connect_with_binary(binary()))
+pub struct Provider {
+    pub binary: OsString,
+    pub home: std::path::PathBuf,
 }
 
-pub fn connect_with_binary(binary: OsString) -> Box<dyn AgentSession> {
-    Box::new(Claude {
-        binary,
-        log: EventLog::new(Uuid::new_v4().to_string()),
-        state: Default::default(),
+#[async_trait]
+impl dialog_segment::Provider for Provider {
+    async fn open(&self, request: OpenSegment<'_>) -> Result<OpenedSegment, ProviderError> {
+        let Some(saved) = request.checkpoint else {
+            return fresh(self.binary.clone(), request.context.initial_prompt())
+                .map_err(|_| ProviderError::Unavailable);
+        };
+        let id = Uuid::parse_str(saved.native_id).map_err(|_| ProviderError::DeliveryUnknown)?;
+        let projects = self
+            .home
+            .join("projects")
+            .read_dir()
+            .map_err(|_| ProviderError::DeliveryUnknown)?;
+        for entry in projects {
+            let file = entry
+                .map_err(|_| ProviderError::DeliveryUnknown)?
+                .path()
+                .join(format!("{id}.jsonl"));
+            if file.is_file() {
+                return resume_with_binary(
+                    saved.native_id.into(),
+                    &file,
+                    self.binary.clone(),
+                    saved.cursor.cloned(),
+                )
+                .map_err(|_| ProviderError::DeliveryUnknown);
+            }
+        }
+        Err(ProviderError::DeliveryUnknown)
+    }
+}
+
+pub async fn connect() -> Result<OpenedSegment> {
+    connect_with_binary(binary())
+}
+
+pub fn connect_with_binary(binary: OsString) -> Result<OpenedSegment> {
+    fresh(binary, String::new())
+}
+
+fn fresh(binary: OsString, prompt: String) -> Result<OpenedSegment> {
+    let log = EventLog::new(Uuid::new_v4().to_string());
+    Ok(OpenedSegment {
+        events: log.subscribe(None)?,
+        segment: Box::new(Claude {
+            binary,
+            prompt,
+            log,
+            state: Default::default(),
+        }),
     })
 }
 
 struct Claude {
+    prompt: String,
     binary: OsString,
     log: EventLog,
     state: Arc<Mutex<State>>,
@@ -51,13 +101,9 @@ struct State {
 }
 
 #[async_trait]
-impl AgentSession for Claude {
-    fn id(&self) -> SessionId {
+impl DialogSegment for Claude {
+    fn id(&self) -> DialogSegmentId {
         self.log.id()
-    }
-
-    fn subscribe(&self, after: Option<Cursor>) -> Result<EventStream> {
-        self.log.subscribe(after)
     }
 
     async fn send(&self, messages: Vec<Message>) -> Result<()> {
@@ -84,23 +130,26 @@ impl AgentSession for Claude {
             std::mem::replace(&mut s.resume, true)
         };
         let input_id = messages[0].id;
-        let prompt = messages
+        let mut prompt = messages
             .into_iter()
             .map(|m| m.text)
             .collect::<Vec<_>>()
             .join("\n\n");
+        if !resume && !self.prompt.is_empty() {
+            prompt = format!("{}\nCurrent message: {prompt}", self.prompt);
+        }
         log.push(Event::Started);
         tokio::spawn(async move {
             let result = tokio::select! {
                 biased;
                 _ = cancel.changed() => Event::Cancelled,
-                _ = tokio::time::sleep(Duration::from_secs(180)) => Event::Failed("Claude timed out".into()),
+                _ = tokio::time::sleep(Duration::from_secs(180)) => Event::Failed(ProviderError::DeliveryUnknown),
                 output = request(&binary, &log, resume, input_id, &prompt) => match output {
                     Ok((id,answer)) => {
                         log.answer(id,answer);
                         Event::Finished
                     },
-                    Err(e) => Event::Failed(e.to_string()),
+                    Err(e) => Event::Failed(e.downcast::<ProviderError>().unwrap_or(ProviderError::DeliveryUnknown)),
                 },
             };
             let mut s = state.lock().unwrap();
@@ -154,7 +203,7 @@ async fn request(
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .spawn()
-        .context("Could not launch Claude Code")?;
+        .map_err(|_| ProviderError::Unavailable)?;
     let mut input = child.stdin.take().unwrap();
     let payload = serde_json::json!({"type":"user","uuid":input_id.to_string(),"session_id":log.id(),"message":{"role":"user","content":prompt}});
     input.write_all(format!("{payload}\n").as_bytes()).await?;
@@ -222,19 +271,11 @@ fn parse_value(v: &Value, log: &EventLog) -> Result<Option<String>> {
                 .context("Missing Claude delta")?;
             log.push(Event::TextDelta(text.into()));
         }
+        Some("error") => bail!(error::classify_claude(v)),
+        Some("assistant") if v["isApiErrorMessage"] == true => bail!(error::classify_claude(v)),
         Some("result") => {
             if v["is_error"] != false || v["subtype"] != "success" {
-                if v["result"].as_str().is_some_and(|s| {
-                    s.contains("Failed to authenticate") || s.contains("Not logged in")
-                }) {
-                    bail!("Claude authentication failed. Check the selected CLI profile.")
-                }
-                if v["result"].as_str().is_some_and(|s| {
-                    s.contains("hit your weekly limit") || s.contains("out of usage credits")
-                }) {
-                    bail!("Claude usage limit reached. Check the selected CLI profile.")
-                }
-                bail!("Claude reported a failed turn")
+                bail!(error::classify_claude(v))
             }
             return Ok(Some(
                 v["result"]
@@ -283,9 +324,45 @@ mod tests {
         let log = EventLog::new("abc".into());
         let line = r#"{"type":"result","subtype":"success","is_error":true,"result":"You've hit your weekly limit · resets 2am · out of usage credits · sensitive"}"#;
         assert_eq!(
-            parse(line, &log).unwrap_err().to_string(),
-            "Claude usage limit reached. Check the selected CLI profile."
+            parse(line, &log)
+                .unwrap_err()
+                .downcast::<ProviderError>()
+                .unwrap(),
+            ProviderError::UsageLimitReached { resets_at: None }
         );
+    }
+
+    #[test]
+    fn classifies_only_failed_cli_records() -> Result<()> {
+        let log = EventLog::new("abc".into());
+        let ok =
+            r#"{"type":"result","subtype":"success","is_error":false,"result":"Not logged in"}"#;
+        assert_eq!(parse(ok, &log)?.as_deref(), Some("Not logged in"));
+        for (record, expected) in [
+            (
+                r#"{"type":"result","is_error":true,"result":"Not logged in"}"#,
+                ProviderError::AuthenticationRequired,
+            ),
+            (
+                r#"{"type":"error","error":{"type":"rate_limit_error","retry_after":20}}"#,
+                ProviderError::RateLimited {
+                    retry_after: Some(20),
+                },
+            ),
+            (
+                r#"{"type":"assistant","isApiErrorMessage":true,"message":{"content":[{"text":"Prompt is too long"}]}}"#,
+                ProviderError::ContextOverflow,
+            ),
+        ] {
+            assert_eq!(
+                parse(record, &log)
+                    .unwrap_err()
+                    .downcast::<ProviderError>()
+                    .unwrap(),
+                expected
+            );
+        }
+        Ok(())
     }
 
     #[test]
@@ -303,15 +380,17 @@ mod tests {
 
     #[tokio::test]
     async fn busy_and_cancel_before_launch() -> Result<()> {
-        let session = connect().await?;
-        let mut stream = session.subscribe(None)?;
+        let OpenedSegment {
+            segment,
+            events: mut stream,
+        } = connect().await?;
         let msg = Message::new("test");
-        session.send(vec![msg.clone()]).await?;
-        assert!(session.send(vec![msg]).await.is_err());
-        session.cancel().await?;
+        segment.send(vec![msg.clone()]).await?;
+        assert!(segment.send(vec![msg]).await.is_err());
+        segment.cancel().await?;
         assert_eq!(stream.recv().await.unwrap().event, Event::Started);
         assert_eq!(stream.recv().await.unwrap().event, Event::Cancelled);
-        session.cancel().await?;
+        segment.cancel().await?;
         Ok(())
     }
 }

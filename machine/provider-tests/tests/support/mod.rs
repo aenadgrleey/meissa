@@ -1,19 +1,19 @@
 pub mod openai;
-use agent_session::{AgentSession, EventStream, Record};
 use anyhow::{Context, Result};
+use dialog_segment::{Cursor, EventStream, OpenedSegment, Record};
 pub use provider_tests::ClaudeServer as Claude;
 use std::time::Duration;
 pub trait Resume {
-    fn resume(&self, id: &str) -> Result<Box<dyn AgentSession>>;
+    fn resume(&self, id: &str, after: Option<Cursor>) -> Result<OpenedSegment>;
 }
 impl Resume for Claude {
-    fn resume(&self, id: &str) -> Result<Box<dyn AgentSession>> {
-        session_claude::resume_with_binary(id.into(), &self.transcript(id)?, self.launcher())
+    fn resume(&self, id: &str, after: Option<Cursor>) -> Result<OpenedSegment> {
+        segment_claude::resume_with_binary(id.into(), &self.transcript(id)?, self.launcher(), after)
     }
 }
 pub async fn next(stream: &mut EventStream) -> Result<Record> {
     tokio::time::timeout(Duration::from_secs(15), stream.recv())
         .await
-        .context("No session event within 15 seconds")?
-        .context("Session closed")
+        .context("No segment event within 15 seconds")?
+        .context("Segment closed")
 }

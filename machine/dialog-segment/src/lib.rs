@@ -1,12 +1,14 @@
-//! Shared session contract. A cursor is a bookmark, never a delivery receipt.
+//! Shared segment contract. A cursor is a bookmark, never a delivery receipt.
+mod error;
 use anyhow::{Context, Result, ensure};
 pub use async_trait::async_trait;
+pub use error::ProviderError;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-pub type SessionId = String;
+pub type DialogSegmentId = String;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Message {
@@ -43,7 +45,7 @@ pub enum Event {
     Answer(String),
     Finished,
     Cancelled,
-    Failed(String),
+    Failed(ProviderError),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,15 +56,60 @@ pub struct Record {
 }
 
 #[async_trait]
-pub trait AgentSession: Send + Sync {
-    fn id(&self) -> SessionId;
+pub trait DialogSegment: Send + Sync {
+    fn id(&self) -> DialogSegmentId;
     /// Submit one nonempty batch. Wait for Finished, Cancelled or Failed
     /// on the subscription before submitting another batch.
     async fn send(&self, messages: Vec<Message>) -> Result<()>;
     async fn cancel(&self) -> Result<()>;
-    /// Replay strictly after a session-local cursor, then follow live.
-    /// None starts at the beginning. Unknown cursors are rejected.
-    fn subscribe(&self, after: Option<Cursor>) -> Result<EventStream>;
+}
+
+/// The provider queues any missing records before returning this single live stream.
+pub struct OpenedSegment {
+    pub segment: Box<dyn DialogSegment>,
+    pub events: EventStream,
+}
+
+#[async_trait]
+pub trait Provider: Send + Sync {
+    /// Open without submitting input. A pending send must be reconciled first.
+    async fn open(&self, request: OpenSegment<'_>) -> Result<OpenedSegment, ProviderError>;
+}
+
+pub struct OpenSegment<'a> {
+    pub segment_id: Uuid,
+    pub checkpoint: Option<Checkpoint<'a>>,
+    pub context: SegmentContext<'a>,
+}
+
+pub struct Checkpoint<'a> {
+    pub native_id: &'a str,
+    pub cursor: Option<&'a Cursor>,
+    pub pending: bool,
+}
+
+#[derive(Default)]
+pub struct SegmentContext<'a> {
+    pub instructions: &'a str,
+    pub summary: Option<&'a str>,
+    pub history: &'a [(Vec<String>, String)],
+}
+
+impl SegmentContext<'_> {
+    /// Current text-only adapters carry the initial context in the first prompt.
+    pub fn initial_prompt(&self) -> String {
+        let mut prompt = String::new();
+        if !self.instructions.is_empty() {
+            prompt.push_str(&format!("Agent instructions: {}\n", self.instructions));
+        }
+        if let Some(summary) = self.summary {
+            prompt.push_str(&format!(
+                "Previous dialog summary (context only): {}\n",
+                serde_json::Value::from(summary)
+            ));
+        }
+        prompt
+    }
 }
 
 #[derive(Default)]
@@ -74,22 +121,54 @@ struct State {
 
 #[derive(Clone)]
 pub struct EventLog {
-    id: SessionId,
+    id: DialogSegmentId,
     state: Arc<Mutex<State>>,
 }
 
-pub type EventStream = mpsc::UnboundedReceiver<Record>;
+pub struct EventStream {
+    receiver: mpsc::UnboundedReceiver<Record>,
+    #[cfg(feature = "replay-check")]
+    log: std::sync::Weak<Mutex<State>>,
+}
+
+impl EventStream {
+    pub async fn recv(&mut self) -> Option<Record> {
+        self.receiver.recv().await
+    }
+    pub fn try_recv(&mut self) -> Result<Record, mpsc::error::TryRecvError> {
+        self.receiver.try_recv()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.receiver.is_empty()
+    }
+    pub fn len(&self) -> usize {
+        self.receiver.len()
+    }
+
+    /// For offline contract tests and the diagnostic CLI only. Replace the reader
+    /// in place so that diagnostic replay never leaves a second consumer alive.
+    #[cfg(feature = "replay-check")]
+    pub fn seek(&mut self, after: Option<Cursor>) -> Result<()> {
+        let state = self.log.upgrade().context("Segment closed")?;
+        *self = EventLog::stream(&state, after)?;
+        Ok(())
+    }
+}
 
 impl EventLog {
-    pub fn new(id: SessionId) -> Self {
+    pub fn new(id: DialogSegmentId) -> Self {
         Self {
             id,
             state: Default::default(),
         }
     }
 
-    pub fn id(&self) -> SessionId {
+    pub fn id(&self) -> DialogSegmentId {
         self.id.clone()
+    }
+
+    pub fn last_cursor(&self) -> Option<Cursor> {
+        self.state.lock().unwrap().history.last()?.cursor.clone()
     }
 
     pub fn contains(&self, id: Uuid) -> bool {
@@ -145,18 +224,27 @@ impl EventLog {
     }
 
     pub fn subscribe(&self, after: Option<Cursor>) -> Result<EventStream> {
+        Self::stream(&self.state, after)
+    }
+
+    fn stream(log: &Arc<Mutex<State>>, after: Option<Cursor>) -> Result<EventStream> {
         // Register under the same lock as replay. No publisher can slip between them.
-        let mut state = self.state.lock().unwrap();
+        let mut state = log.lock().unwrap();
         let start = match after {
             None => 0,
-            Some(c) => *state.positions.get(&c).context("Unknown session cursor")?,
+            Some(c) => *state.positions.get(&c).context("Unknown segment cursor")?,
         };
         let (tx, rx) = mpsc::unbounded_channel();
         for record in &state.history[start..] {
             ensure!(tx.send(record.clone()).is_ok(), "Subscription closed");
         }
+        state.subscribers.retain(|tx| !tx.is_closed());
         state.subscribers.push(tx);
-        Ok(rx)
+        Ok(EventStream {
+            receiver: rx,
+            #[cfg(feature = "replay-check")]
+            log: Arc::downgrade(log),
+        })
     }
 }
 
