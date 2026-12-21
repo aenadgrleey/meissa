@@ -1,0 +1,23 @@
+[package]
+name = "segment-openai-websocket"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+loopback = []
+
+[dependencies]
+segment-openai = { path = "../../machine/openai" }
+anyhow = "1"
+dialog-segment = { path = "../../machine/dialog-segment" }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+meissa-openai-auth = { path = "../../machine/openai-auth", features = ["experimental-profiles"] }
+reqwest = { version = "0.13", features = ["blocking", "json", "form"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio-tungstenite = { version = "0.27", features = ["native-tls"] }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+security-framework = "3"

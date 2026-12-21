@@ -205,7 +205,7 @@ pub fn access(http: &Client) -> Result<String> {
     CACHE
         .lock()
         .map_err(|_| anyhow::anyhow!("Access cache unavailable"))?
-        .get(now(), || load_access(http))
+        .get(now(), || load_access(http, "account"))
 }
 
 fn refresh(http: &Client, endpoint: &str, old: &Value) -> Result<Value> {
@@ -233,9 +233,58 @@ fn refresh(http: &Client, endpoint: &str, old: &Value) -> Result<Value> {
     Ok(next)
 }
 
-fn load_access(http: &Client) -> Result<(String, u64)> {
-    let mut data = match read("account")? {
-        None => sign_in(http)?,
+#[cfg(feature = "experimental-profiles")]
+fn profile_key(label: &str) -> Result<String> {
+    ensure!(
+        (1..=48).contains(&label.len())
+            && label
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-'),
+        "Invalid profile label"
+    );
+    Ok(format!("account:{label}"))
+}
+
+/// An explicit local registration. The original account remains under its legacy key.
+#[cfg(feature = "experimental-profiles")]
+pub fn profile_access(http: &Client, label: &str) -> Result<String> {
+    use std::{
+        collections::HashMap,
+        sync::{Arc, LazyLock, Mutex},
+    };
+    static PROFILES: LazyLock<Mutex<HashMap<String, Arc<Mutex<AccessCache>>>>> =
+        LazyLock::new(Default::default);
+    let key = profile_key(label)?;
+    let cache = PROFILES
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Profile cache unavailable"))?
+        .entry(key.clone())
+        .or_default()
+        .clone();
+    cache
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Access cache unavailable"))?
+        .get(now(), || load_access(http, &key))
+}
+
+fn load_access(http: &Client, key: &str) -> Result<(String, u64)> {
+    let mut data = match read(key)? {
+        None => {
+            let new = sign_in(http)?;
+            if key != "account" {
+                if let Some(primary) = read("account")? {
+                    ensure!(
+                        field(&new, "subject")? != field(&primary, "subject")?,
+                        "The original account was selected. No additional profile saved."
+                    );
+                }
+                ensure!(
+                    read(key)?.is_none(),
+                    "Profile was registered by another process"
+                );
+            }
+            new
+        }
         Some(old) => {
             if old["expires_at"].as_u64().unwrap_or(0) > now() + 90 {
                 return Ok((
@@ -255,7 +304,7 @@ fn load_access(http: &Client) -> Result<(String, u64)> {
     field(&data, "refresh_token")?;
     data["expires_at"] = json!(now() + data["expires_in"].as_u64().context("No token lifetime")?);
     let token = field(&data, "access_token")?.to_owned();
-    save("account", &data)?;
+    save(key, &data)?;
     eprintln!("Verified saved Meissa registration in Keychain.");
     Ok((token, data["expires_at"].as_u64().context("No expiry")?))
 }
@@ -287,3 +336,14 @@ fn callback_binding() {
 
 #[cfg(test)]
 mod refresh_tests;
+
+#[cfg(all(test, feature = "experimental-profiles"))]
+#[test]
+fn profile_keys_are_distinct_from_legacy_and_host() {
+    assert_eq!(profile_key("second").unwrap(), "account:second");
+    assert_ne!(profile_key("host").unwrap(), "host");
+    assert_ne!(profile_key("account").unwrap(), "account");
+    for label in ["", "a:b", "A", "two words"] {
+        assert!(profile_key(label).is_err());
+    }
+}
