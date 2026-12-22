@@ -1,41 +1,68 @@
+use crate::EventId;
 use crate::store::{Event, Record, Segment};
-use crate::{Envelope, EventId};
 use anyhow::{Context, Result, ensure};
-use dialog_segment::Message;
-use std::{collections::VecDeque, sync::Arc};
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use uuid::Uuid;
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Batch {
     pub inputs: Vec<i64>,
-    pub messages: Vec<Message>,
     pub summary_for: Option<EventId>,
     pub cause: EventId,
 }
 
+#[derive(Serialize, Deserialize)]
 pub struct Flight {
     pub start: i64,
     pub id: EventId,
     pub batch: Batch,
 }
 
-#[derive(Default)]
+/// The scheduler needs identities and switch targets, never message text.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) enum Command {
+    Message(Uuid),
+    Switch(Segment),
+}
+
+#[derive(Debug)]
+pub(super) struct Pending {
+    pub seq: i64,
+    pub id: EventId,
+    pub command: Command,
+}
+
+#[derive(Default, Serialize, Deserialize)]
 pub struct Projection {
     pub segment: Option<Segment>,
     pub last_start: Option<i64>,
     pub summary: Option<EventId>,
     pub last_answer_id: Option<EventId>,
-    pub history: Arc<Vec<(Vec<String>, String)>>,
-    pending: VecDeque<Record>,
+    // Queue rows point into the journal. Only the prefix needed by a transition
+    // is loaded when projecting a write.
+    #[serde(skip)]
+    pub(super) pending: VecDeque<Pending>,
     // Cancellation must reach a busy dialog even when messages are waiting.
     pub pending_cancels: Vec<EventId>,
     pub accepted_cancel: Option<EventId>,
     pub flight: Option<Flight>,
     pub blocked: bool,
     pub last_answer: i64,
+    pub switched: bool,
 }
+/// Changes to the journal references maintained alongside the compact state.
+pub(super) enum QueueChange {
+    None,
+    Append,
+    Answer(Vec<i64>),
+    Discard(Vec<i64>),
+    Switch(i64),
+}
+
 impl Projection {
-    pub fn apply(&mut self, record: Record) -> Result<()> {
+    pub(super) fn apply(&mut self, record: Record) -> Result<QueueChange> {
+        let mut change = QueueChange::None;
         let seq = record.seq;
         let id = record.envelope.id;
         if let Some(command) = record.envelope.caused_by {
@@ -57,7 +84,22 @@ impl Projection {
         }
         match record.envelope.event {
             Event::Created(segment) => self.segment = Some(segment),
-            Event::Message(..) | Event::Switch(_) => self.pending.push_back(record),
+            Event::Message(message, _) => {
+                self.pending.push_back(Pending {
+                    seq,
+                    id,
+                    command: Command::Message(message),
+                });
+                change = QueueChange::Append;
+            }
+            Event::Switch(segment) => {
+                self.pending.push_back(Pending {
+                    seq,
+                    id,
+                    command: Command::Switch(segment),
+                });
+                change = QueueChange::Append;
+            }
             Event::AnswerStarted { segment, messages } => {
                 let batch = self.message_batch(&messages)?;
                 self.start(id, seq, segment, batch)?;
@@ -87,7 +129,7 @@ impl Projection {
                 ensure!(batch.inputs == inputs, "Legacy batch differs from queue");
                 self.start(id, seq, segment, batch)?;
             }
-            Event::Answer { text } => {
+            Event::Answer { .. } => {
                 // Older journals have no causal links. When present, the answer
                 // must name the exact start before we consume its queue prefix.
                 let f = self
@@ -102,8 +144,7 @@ impl Projection {
                     .context("Answer without a matching start")?;
                 self.last_start = Some(f.start);
                 self.pending.drain(..f.batch.inputs.len());
-                Arc::make_mut(&mut self.history)
-                    .push((f.batch.messages.into_iter().map(|m| m.text).collect(), text));
+                change = QueueChange::Answer(f.batch.inputs);
                 self.last_answer = seq;
                 self.last_answer_id = Some(id);
                 self.blocked = false;
@@ -114,9 +155,9 @@ impl Projection {
                     "Summary boundary mismatch"
                 );
                 self.summary = Some(id);
-                self.switch()?;
+                change = self.switch()?;
             }
-            Event::Switched => self.switch()?,
+            Event::Switched => change = self.switch()?,
             Event::ProviderFailed { error, .. } => {
                 // Keep the exact selection for reconciliation only. Definite rejection
                 // releases the selection but leaves every message in the queue.
@@ -132,6 +173,7 @@ impl Projection {
                         self.blocked = true
                     } else {
                         self.pending.drain(..f.batch.inputs.len());
+                        change = QueueChange::Discard(f.batch.inputs);
                     }
                 } else {
                     self.blocked = true;
@@ -152,7 +194,7 @@ impl Projection {
                 anyhow::bail!("Unexpected event in dialog projection")
             }
         }
-        Ok(())
+        Ok(change)
     }
     fn start(&mut self, id: EventId, start: i64, segment: Uuid, batch: Batch) -> Result<()> {
         ensure!(
@@ -164,9 +206,9 @@ impl Projection {
         Ok(())
     }
 
-    fn switch(&mut self) -> Result<()> {
+    fn switch(&mut self) -> Result<QueueChange> {
         let record = self.pending.pop_front().context("Missing agent switch")?;
-        let Event::Switch(segment) = record.envelope.event else {
+        let Command::Switch(segment) = record.command else {
             anyhow::bail!("Expected agent switch")
         };
         self.segment = Some(segment);
@@ -174,20 +216,23 @@ impl Projection {
         self.last_start = None;
         self.last_answer = 0;
         self.last_answer_id = None;
-        self.history = Default::default();
+        self.switched = true;
         self.blocked = false;
-        Ok(())
+        Ok(QueueChange::Switch(record.seq))
     }
 
-    pub(crate) fn pending(&self) -> impl Iterator<Item = &Envelope> {
-        self.pending.iter().map(|record| &record.envelope)
+    pub(crate) fn pending(&self) -> impl Iterator<Item = &Pending> {
+        self.pending.iter()
     }
 
     // A later message may already be queued when the start record arrives.
     pub(crate) fn message_batch(&self, ids: &[Uuid]) -> Result<Batch> {
         let batch = self.message_prefix(ids.len())?;
         ensure!(
-            batch.messages.iter().map(|m| m.id).eq(ids.iter().copied()),
+            self.pending
+                .iter()
+                .zip(ids)
+                .all(|(r, id)| matches!(&r.command, Command::Message(mid) if mid == id)),
             "Answer batch differs from queued messages"
         );
         Ok(batch)
@@ -199,39 +244,30 @@ impl Projection {
             "Invalid batch size"
         );
         let mut inputs = Vec::with_capacity(count);
-        let mut messages = Vec::with_capacity(count);
         for record in self.pending.iter().take(count) {
-            let Event::Message(id, text) = &record.envelope.event else {
+            let Command::Message(..) = &record.command else {
                 anyhow::bail!("Batch crosses an agent switch")
             };
             inputs.push(record.seq);
-            messages.push(Message {
-                id: *id,
-                text: text.clone(),
-            });
         }
         Ok(Batch {
             inputs,
-            messages,
             summary_for: None,
-            cause: self.pending[0].envelope.id,
+            cause: self.pending[0].id,
         })
     }
 
     pub(crate) fn summary_batch(&self) -> Result<Batch> {
         let record = self.pending.front().context("Missing agent switch")?;
         ensure!(
-            matches!(record.envelope.event, Event::Switch(_)),
+            matches!(record.command, Command::Switch(_)),
             "Expected agent switch"
         );
         let answer = self.last_answer_id.context("Missing summary boundary")?;
         Ok(Batch {
             inputs: vec![record.seq],
-            messages: vec![Message::new(
-                "Summarize this dialog for the next agent. Include decisions, user intent and open questions. Omit secrets.",
-            )],
             summary_for: Some(answer),
-            cause: record.envelope.id,
+            cause: record.id,
         })
     }
 }
@@ -294,7 +330,7 @@ mod tests {
         answer.envelope.caused_by = Some(p.flight.as_ref().unwrap().id);
         p.apply(answer)?;
         assert_eq!(p.pending().count(), 1);
-        assert_eq!(p.message_batch(&[later])?.messages[0].id, later);
+        assert_eq!(p.message_batch(&[later])?.inputs, [5]);
         Ok(())
     }
 

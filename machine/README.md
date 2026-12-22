@@ -1,6 +1,6 @@
 # Meissa Machine
 
-Both provider adapters implement [Provider and DialogSegment](dialog-segment/src/lib.rs). The [dialog orchestrator](orchestrator/README.md) schedules batches, persists dialog events in SQLite and recovers interrupted work. The [CLI](../cli/README.md) connects every local client to one host. The [provider tests](provider-tests/README.md) check individual segments. The [OpenAI agent loop](openai/src/agent.rs) supports [one-shot exec](../docs/cli.md#one-shot-exec) with approval for each command.
+Both provider adapters implement [Provider and DialogSegment](dialog-segment/src/lib.rs). The [Machine orchestrator](orchestrator/README.md) schedules batches, persists dialog events in SQLite and recovers interrupted work. The [CLI](../cli/README.md) connects every local client to one host. The [provider tests](provider-tests/README.md) check individual segments. The [OpenAI agent loop](openai/src/agent.rs) supports [one-shot exec](../docs/cli.md#one-shot-exec) with approval for each command.
 
 Run `cargo test --locked --offline --workspace` from the repository root after dependencies are cached. The [offline provider tests](provider-tests/README.md) require the installed `claude` binary on PATH. The tests use local WebSocket and HTTP servers with dummy credentials.
 

@@ -1,4 +1,4 @@
-//! Local dialog scheduling and recovery. Clients append commands to DialogStore
+//! Machine scheduling and recovery. Clients append commands to MachineStore
 //! and follow its committed log. A single orchestrator owns all dispatch decisions.
 mod clock;
 mod decide;
@@ -10,8 +10,8 @@ pub use exec::{Approval, ExecRegistration};
 mod orchestrator;
 mod policy;
 mod projection;
-mod projections;
 mod registry;
+mod scheduling;
 mod schema;
 mod store;
 
@@ -20,12 +20,11 @@ pub use dialog_events::{
     DialogEvent, DialogId, Envelope, EventId, FailureReason, Kind, MachineId, ProviderErrorKind,
     Recipient, Recipients, RejectionReason, Retention, Scope, Timestamp,
 };
-pub use orchestrator::DialogOrchestrator;
-pub use policy::{ProviderAvailability, shared as pauses_provider};
-// Keep the existing CLI and library API compatible.
+pub use orchestrator::MachineOrchestrator;
 pub use policy::ProviderAvailability as Pauses;
+pub use policy::{ProviderAvailability, shared as pauses_provider};
 pub use registry::{Agent, AgentRegistry, ProviderConfig, ProviderRegistry};
-pub use store::{DialogStore, Event, Record, Segment};
+pub use store::{Event, EventStore, MachineStore, ProjectionStore, Record, Segment};
 
 #[cfg(test)]
 mod tests;

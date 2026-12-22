@@ -23,7 +23,7 @@ flowchart TB
 
 ## C4 level 3: components
 
-The diagram shows today's journal reader and OpenAI tool loop alongside planned sync. The [scheduling design](dialog-scheduling.md) describes the move to durable projections.
+The diagram shows today's journal reader and OpenAI tool loop alongside planned sync. The [scheduling design](dialog-scheduling.md) describes the SQLite projections.
 
 ```mermaid
 flowchart TB
@@ -35,12 +35,14 @@ flowchart TB
     transport <-->|Unix socket| local
     subgraph machine["meissa --machine"]
         local["Client session"]
-        local <-->|commands and events| store["DialogStore"]
+        local <-->|commands and events| store["MachineStore"]
         sync["Sync · later"] <-.->|replicated events| store
-        store -->|history and new events| projections["Machine projections"]
-        projections -->|changed dialogs and provider deadlines| orchestrator["DialogOrchestrator"]
+        store -->|append record| journal["EventStore"]
+        store -->|apply in same transaction| projections["ProjectionStore"]
+        store -->|notify after commit| orchestrator["MachineOrchestrator"]
+        projections -->|scheduling snapshot| orchestrator
         clock["Machine clock"] -->|local tick every second| orchestrator
-        orchestrator -->|state, pending envelopes, time| rules["Machine decision functions"]
+        orchestrator -->|state, pending command IDs, time| rules["Machine decision functions"]
         rules -->|effects| orchestrator
         orchestrator -->|resume provider| store
         orchestrator -->|dialog effects| executor["DialogExecutor"]
@@ -56,7 +58,8 @@ flowchart TB
         runtime <-->|call, result| exec["Exec"]
         exec <--> terminal["Terminal"]
     end
-    store <--> db[("Local SQLite")]
+    journal <--> db[("Local SQLite")]
+    projections <--> db
     claude <-->|Stream JSON| binary["Claude Code process"]
     openai <-->|WebSocket| api["OpenAI Responses API"]
     terminal <-->|approved command, output| shell["Local shell"]
@@ -64,17 +67,17 @@ flowchart TB
 
 ## C4 level 4: code boundaries
 
-### Dialog orchestration and dispatch
+### Machine orchestration and dispatch
 
-One long-lived orchestrator observes the Machine's local event log through `DialogStore`. Clients append commands and observe results through the store. The orchestrator exposes only its lifecycle to the host.
+One long-lived orchestrator observes the Machine's local event log through `MachineStore`. Clients append commands and observe results through the store. The orchestrator exposes only its lifecycle to the host.
 
 ```rust
-impl DialogOrchestrator {
+impl MachineOrchestrator {
     pub async fn run(self, shutdown: CancellationToken) -> Result<()>;
 }
 ```
 
-The loop accepts `JournalChanged { last_seq }` and `Tick(timestamp)`. The executor commits worker outcomes directly to the journal. The orchestrator rebuilds in-memory projections at startup and applies subsequent events in order, including its own writes. Local ticks check deadlines without reading dialog history or writing clock events. The next implementation will read durable state through `ProjectionStore`. **Work must remain discoverable until handled.** Notifications can coalesce. Check for work at startup, on wake and after a task completes, even when no client observes the dialog.
+The loop accepts `JournalChanged { last_seq }` and `Tick(timestamp)`. The executor commits worker outcomes through `MachineStore`. Each journal write updates the [SQLite projections](../machine/orchestrator/src/store/projections.rs) in the same transaction. [SchedulingState](../machine/orchestrator/src/scheduling.rs) reads pending work at startup and changed dialogs on subsequent wakes. It combines each snapshot with live task ownership after releasing the database lock. Local ticks check deadlines without reading dialog history or writing clock events. **Work must remain discoverable until handled.** Notifications can coalesce. Check for work at startup, on wake and after a task completes, even when no client observes the dialog.
 
 Load a segment on demand. Persist progress and release the in-memory object when the dialog has no outstanding work. Preserve its logical ID. Recheck pending input on completion so a concurrent arrival cannot be lost. Shutting down the Machine is distinct from user cancellation.
 
@@ -82,7 +85,7 @@ Once recovery, any required summary and the previous generation are complete, im
 
 An agent switch separates batches. Never send messages from opposite sides of a switch together.
 
-The [dialog orchestrator](../machine/orchestrator/README.md) commits `AnswerStarted { segment, messages }` or `SummaryStarted { segment, covers_up_to }` and a private driver checkpoint in one SQLite transaction. The network send happens after commit. A crash between these steps can leave even an unsent request awaiting reconciliation. The completion transaction pairs `Answer` or `SummaryFinished` with the resulting driver cursor. Summary text goes into a private table in that transaction. Both summary events use the UUID of the last covered answer. Only the driver reads checkpoint contents.
+The [Machine orchestrator](../machine/orchestrator/README.md) commits `AnswerStarted { segment, messages }` or `SummaryStarted { segment, covers_up_to }` and a private driver checkpoint in one SQLite transaction. The network send happens after commit. A crash between these steps can leave even an unsent request awaiting reconciliation. The completion transaction pairs `Answer` or `SummaryFinished` with the resulting driver cursor. Summary text goes into a private table in that transaction. Both summary events use the UUID of the last covered answer. Only the driver reads checkpoint contents.
 
 ### Provider extensibility
 

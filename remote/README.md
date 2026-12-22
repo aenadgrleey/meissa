@@ -13,7 +13,7 @@ flowchart LR
     view["PlainTerminal"] -->|Intent| decide["State.decide"]
     decide -->|Effect| client["MeissaClient"]
     client <-->|Unix socket| host["Machine host"]
-    host <--> store[("DialogStore")]
+    host <--> store[("MachineStore")]
     client -->|Results and observed events| reduce["State.reduce"]
     reduce -->|State and change| view
 ```

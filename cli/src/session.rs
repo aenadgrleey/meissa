@@ -1,7 +1,7 @@
 //! One local peer, with its own journal cursor and live subscription.
 use anyhow::{Context, Result, ensure};
 use dialog_orchestrator::{
-    AgentRegistry, DialogStore, Envelope, Event, ProviderAvailability, ProviderConfig,
+    AgentRegistry, Envelope, Event, MachineStore, ProviderAvailability, ProviderConfig,
     ProviderRegistry, Segment,
 };
 use dialog_orchestrator::{Approval, ExecRegistration, Recipient};
@@ -12,7 +12,7 @@ use tokio::sync::{broadcast, watch};
 use uuid::Uuid;
 
 pub struct Session {
-    store: DialogStore,
+    store: MachineStore,
     agents: AgentRegistry,
     providers: ProviderRegistry,
     changes: watch::Receiver<i64>,
@@ -26,7 +26,7 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn new(store: DialogStore) -> Self {
+    pub fn new(store: MachineStore) -> Self {
         let (prompts, requests) = mpsc::channel(1);
         let mut changes = store.subscribe();
         let seen = *changes.borrow_and_update();
@@ -76,20 +76,10 @@ impl Session {
     fn directory(&self) -> Result<Directory> {
         let mut availability = ProviderAvailability::default();
         let mut dialogs = Vec::new();
-        let through = *self.changes.borrow();
-        let mut after = 0;
-        while after < through {
-            let page = self.store.page(after, through, 256)?;
-            ensure!(!page.is_empty(), "Missing journal records");
-            for record in page {
-                after = record.seq;
-                if record.envelope.for_publication(self.recipient).is_none() {
-                    continue;
-                }
-                availability.apply(&record.envelope.event);
-                if let Event::Created(segment) = record.envelope.event {
-                    dialogs.push((record.envelope.dialog, segment));
-                }
+        for (dialog, event) in self.store.projections().directory_entries(self.recipient)? {
+            availability.apply(&event);
+            if let Event::Created(segment) = event {
+                dialogs.push((dialog, segment));
             }
         }
         let mut providers = Vec::new();
@@ -136,7 +126,7 @@ impl Session {
                 return Ok(Reply::Selected(id));
             }
             Request::SelectDialog(id) => {
-                ensure!(self.store.has_dialog(id)?, "Unknown dialog");
+                ensure!(self.store.projections().has_dialog(id)?, "Unknown dialog");
                 return Ok(Reply::Selected(id));
             }
             Request::History(id) => {
@@ -144,7 +134,7 @@ impl Session {
                 let mut after = 0;
                 let mut events = Vec::new();
                 loop {
-                    let page = self.store.dialog_page(id, after, through, 256)?;
+                    let page = self.store.journal().dialog_page(id, after, through, 256)?;
                     let Some(last) = page.last() else { break };
                     after = last.seq;
                     events.extend(
@@ -238,7 +228,7 @@ impl Session {
     async fn read_pending(&mut self, socket: &mut Connection) -> Result<()> {
         let through = *self.changes.borrow_and_update();
         while self.seen < through {
-            let page = self.store.page(self.seen, through, 256)?;
+            let page = self.store.journal().page(self.seen, through, 256)?;
             ensure!(!page.is_empty(), "Missing journal records");
             for record in page {
                 publish(socket, self.recipient, record.envelope).await?;
@@ -277,7 +267,7 @@ mod tests {
     #[tokio::test]
     async fn paging_preserves_unread_records_and_isolates_dialog_history() -> Result<()> {
         let fixture = tempfile::tempdir()?;
-        let store = DialogStore::open(&fixture.path().join("pages.db"))?;
+        let store = MachineStore::open(&fixture.path().join("pages.db"))?;
         let mut client = Session::new(store.clone());
         client
             .providers
@@ -297,7 +287,7 @@ mod tests {
         client.execute(Request::Send(b, "private to B".into()))?;
         let boundary = *store.subscribe().borrow();
         client.execute(Request::Send(a, "later".into()))?;
-        assert_eq!(store.dialog_page(a, 0, boundary, 500)?.len(), 261);
+        assert_eq!(store.journal().dialog_page(a, 0, boundary, 500)?.len(), 261);
         assert!(client.execute(Request::SelectDialog(Uuid::nil())).is_err());
         assert!(
             client
@@ -324,7 +314,7 @@ mod tests {
         assert!(client.read_pending(&mut broken).await.is_err());
         assert_eq!(client.seen, 0);
         let (mut sender, mut reader) = pair()?;
-        let expected = store.since(0)?;
+        let expected = store.journal().since(0)?;
         let read = async {
             for record in &expected {
                 let Some(Frame::Event(event)) = reader.read::<Frame>().await? else {

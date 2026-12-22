@@ -1,5 +1,5 @@
 //! A live approval channel belongs to a single message, never to an agent or segment.
-use crate::{DialogStore, Event, ProviderConfig, ProviderRegistry, terminal};
+use crate::{Event, MachineStore, ProviderConfig, ProviderRegistry, terminal};
 use anyhow::{Context, Result, ensure};
 use dialog_segment::{Exec, Message, async_trait};
 use rusqlite::params;
@@ -38,7 +38,7 @@ impl Drop for ExecRegistration {
     }
 }
 
-impl DialogStore {
+impl MachineStore {
     pub fn send_with_exec(
         &self,
         dialog: Uuid,
@@ -106,7 +106,7 @@ impl DialogStore {
 }
 
 struct LocalExec {
-    store: DialogStore,
+    store: MachineStore,
     dialog: Uuid,
     start: Uuid,
     control: Control,

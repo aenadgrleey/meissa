@@ -1,7 +1,7 @@
 //! Exercise the same public API as the terminal client without importing the CLI.
 use anyhow::Result;
 use dialog_orchestrator::{
-    AgentRegistry, DialogOrchestrator, DialogStore, Event, ProviderConfig, ProviderRegistry,
+    AgentRegistry, Event, MachineOrchestrator, MachineStore, ProviderConfig, ProviderRegistry,
     Segment,
 };
 use provider_tests::ClaudeServer;
@@ -9,12 +9,12 @@ use tokio::time::{Duration, timeout};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-async fn drain(store: DialogStore) -> Result<()> {
+async fn drain(store: MachineStore) -> Result<()> {
     let stop = CancellationToken::new();
     stop.cancel();
     timeout(
         Duration::from_secs(30),
-        DialogOrchestrator::new(store).run(stop),
+        MachineOrchestrator::new(store).run(stop),
     )
     .await?
 }
@@ -23,7 +23,7 @@ async fn drain(store: DialogStore) -> Result<()> {
 async fn restart_preserves_a_segment_and_switch_passes_only_the_summary() -> Result<()> {
     let server = ClaudeServer::start().await?;
     let path = server.path().join("dialogs.db");
-    let store = DialogStore::open(&path)?;
+    let store = MachineStore::open(&path)?;
     ProviderRegistry::open(store.clone()).add(
         "local",
         ProviderConfig::Claude {
@@ -47,7 +47,7 @@ async fn restart_preserves_a_segment_and_switch_passes_only_the_summary() -> Res
     store.append(id, Event::Message(Uuid::new_v4(), "first".into()))?;
     drain(store).await?;
 
-    let store = DialogStore::open(&path)?;
+    let store = MachineStore::open(&path)?;
     let reviewer = Uuid::new_v4();
     store.append(id, Event::Message(Uuid::new_v4(), "second".into()))?;
     store.append(
@@ -62,7 +62,7 @@ async fn restart_preserves_a_segment_and_switch_passes_only_the_summary() -> Res
     let mut segments = Vec::new();
     let mut answers = Vec::new();
     let mut boundary = None;
-    for record in store.since(0)? {
+    for record in store.journal().since(0)? {
         match record.envelope.event {
             Event::AnswerStarted { segment, .. } => segments.push(segment),
             Event::Answer { text } => answers.push((record.envelope.id, text)),
@@ -104,10 +104,39 @@ async fn restart_preserves_a_segment_and_switch_passes_only_the_summary() -> Res
     Ok(())
 }
 
+#[tokio::test]
+async fn one_store_publishes_committed_changes_to_both_readers() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = MachineStore::open(&dir.path().join("machine.db"))?;
+    let writer = store.clone();
+    let journal = store.journal().clone();
+    let projections = store.projections().clone();
+    let mut changes = store.subscribe();
+    ProviderRegistry::open(writer.clone())
+        .add("local", ProviderConfig::OpenAi { account: None })?;
+    AgentRegistry::open(writer.clone()).add("agent", "local", "")?;
+    let id = Uuid::new_v4();
+    assert!(!projections.has_dialog(id)?);
+    let seq = writer.append(
+        id,
+        Event::Created(Segment {
+            id: Uuid::new_v4(),
+            agent: "agent".into(),
+        }),
+    )?;
+    timeout(Duration::from_secs(1), changes.changed()).await??;
+    assert_eq!(*changes.borrow(), seq);
+    assert!(projections.has_dialog(id)?);
+    let records = journal.dialog_page(id, 0, seq, 1)?;
+    assert_eq!(records[0].seq, seq);
+    assert!(matches!(records[0].envelope.event, Event::Created(_)));
+    Ok(())
+}
+
 #[test]
 fn invalid_client_commands_never_enter_the_log() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let store = DialogStore::open(&dir.path().join("dialogs.db"))?;
+    let store = MachineStore::open(&dir.path().join("dialogs.db"))?;
     let id = Uuid::new_v4();
     let segment = Segment {
         id: Uuid::new_v4(),
@@ -119,7 +148,7 @@ fn invalid_client_commands_never_enter_the_log() -> Result<()> {
             .is_err()
     );
     assert!(store.append(id, Event::Created(segment.clone())).is_err());
-    assert!(store.since(0)?.is_empty());
+    assert!(store.journal().since(0)?.is_empty());
     ProviderRegistry::open(store.clone()).add("local", ProviderConfig::OpenAi { account: None })?;
     AgentRegistry::open(store.clone()).add("agent", "local", "")?;
     let seq = store.append(id, Event::Created(segment.clone()))?;
@@ -136,7 +165,7 @@ fn invalid_client_commands_never_enter_the_log() -> Result<()> {
         assert!(store.append(id, event).is_err());
     }
     assert!(!changes.has_changed()?);
-    assert!(store.since(seq)?.is_empty());
+    assert!(store.journal().since(seq)?.is_empty());
     Ok(())
 }
 
@@ -145,7 +174,7 @@ async fn idle_cancel_gets_one_rejection_even_after_replay() -> Result<()> {
     use dialog_orchestrator::{Kind, RejectionReason, Scope};
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("db");
-    let store = DialogStore::open(&path)?;
+    let store = MachineStore::open(&path)?;
     ProviderRegistry::open(store.clone()).add("local", ProviderConfig::OpenAi { account: None })?;
     AgentRegistry::open(store.clone()).add("writer", "local", "")?;
     let dialog = Uuid::new_v4();
@@ -158,7 +187,7 @@ async fn idle_cancel_gets_one_rejection_even_after_replay() -> Result<()> {
     )?;
     store.append(dialog, Event::Cancel)?;
     drain(store.clone()).await?;
-    let records = store.since(after)?;
+    let records = store.journal().since(after)?;
     assert_eq!(records.len(), 2);
     assert_eq!(records[0].envelope.event.kind(), Kind::Command);
     assert_eq!(records[1].envelope.event.kind(), Kind::Feedback);
@@ -180,9 +209,9 @@ async fn idle_cancel_gets_one_rejection_even_after_replay() -> Result<()> {
         }
     ));
     drop(store);
-    let store = DialogStore::open(&path)?;
+    let store = MachineStore::open(&path)?;
     drain(store.clone()).await?;
-    assert!(store.since(records[1].seq)?.is_empty());
+    assert!(store.journal().since(records[1].seq)?.is_empty());
     Ok(())
 }
 
@@ -191,7 +220,7 @@ async fn peer_notification_keeps_its_addresses_across_restart() -> Result<()> {
     use dialog_orchestrator::{Recipient, Retention, Scope};
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("db");
-    let store = DialogStore::open(&path)?;
+    let store = MachineStore::open(&path)?;
     let owner = store.machine_id();
     ProviderRegistry::open(store.clone()).add("local", ProviderConfig::OpenAi { account: None })?;
     let agents = AgentRegistry::open(store.clone());
@@ -205,10 +234,10 @@ async fn peer_notification_keeps_its_addresses_across_restart() -> Result<()> {
     let event_id = agents.announce_change("writer", &[a, b])?;
     drop(agents);
     drop(store);
-    let store = DialogStore::open(&path)?;
+    let store = MachineStore::open(&path)?;
     assert_eq!(store.machine_id(), owner);
     drain(store.clone()).await?;
-    let mut log = store.since(0)?;
+    let mut log = store.journal().since(0)?;
     assert_eq!(log.len(), 1);
     let e = log.pop().unwrap().envelope;
     assert_eq!(e.id, event_id);

@@ -5,7 +5,7 @@ use crate::{
     driver::Work,
     projection::Projection,
     registry::{AgentRegistry, ProviderRegistry},
-    store::{DialogStore, Entry, Event},
+    store::{Entry, Event, MachineStore},
 };
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -23,7 +23,7 @@ enum Task {
 }
 
 pub(crate) struct DialogExecutor {
-    store: DialogStore,
+    store: MachineStore,
     agents: AgentRegistry,
     providers: ProviderRegistry,
     active: HashMap<DialogId, Arc<Mutex<Task>>>,
@@ -32,7 +32,7 @@ pub(crate) struct DialogExecutor {
 }
 
 impl DialogExecutor {
-    pub fn new(store: DialogStore) -> Self {
+    pub fn new(store: MachineStore) -> Self {
         Self {
             agents: AgentRegistry::open(store.clone()),
             providers: ProviderRegistry::open(store.clone()),
@@ -107,7 +107,7 @@ impl DialogExecutor {
         Ok(())
     }
 
-    fn finish(store: &DialogStore, id: DialogId, task: &Mutex<Task>, result: Entry) -> Result<()> {
+    fn finish(store: &MachineStore, id: DialogId, task: &Mutex<Task>, result: Entry) -> Result<()> {
         let mut state = task
             .lock()
             .map_err(|_| anyhow::anyhow!("Dialog task panicked"))?;
@@ -194,7 +194,7 @@ mod tests {
     use crate::{ProviderConfig, Segment};
     use uuid::Uuid;
 
-    fn setup(store: &DialogStore) -> Result<(DialogExecutor, DialogId, EventId)> {
+    fn setup(store: &MachineStore) -> Result<(DialogExecutor, DialogId, EventId)> {
         let mut executor = DialogExecutor::new(store.clone());
         executor.claim_dispatch()?;
         executor
@@ -237,7 +237,7 @@ mod tests {
     async fn accepted_cancel_and_duplicate_are_resolved_before_projection_catches_up() -> Result<()>
     {
         let dir = tempfile::tempdir()?;
-        let store = DialogStore::open(&dir.path().join("db"))?;
+        let store = MachineStore::open(&dir.path().join("db"))?;
         let (mut executor, id, start) = setup(&store)?;
         let (finish, wait) = tokio::sync::oneshot::channel();
         executor.start(id, |token| async move {
@@ -247,7 +247,7 @@ mod tests {
         })?;
         let first = store.append(id, Event::Cancel)?;
         let second = store.append(id, Event::Cancel)?;
-        let commands = store.since(first - 1)?;
+        let commands = store.journal().since(first - 1)?;
         let a = commands[0].envelope.id;
         let b = commands[1].envelope.id;
         executor.cancel(id, a)?;
@@ -255,7 +255,7 @@ mod tests {
         finish.send(()).unwrap();
         executor.drain().await?;
 
-        let log = store.since(second)?;
+        let log = store.journal().since(second)?;
         assert_eq!(log.len(), 4);
         assert!(matches!(log[0].envelope.event, Event::CommandAccepted));
         assert_eq!(log[0].envelope.caused_by, Some(a));
@@ -266,7 +266,7 @@ mod tests {
             }
         ));
         assert_eq!(log[1].envelope.caused_by, Some(b));
-        assert_eq!(store.checkpoint(id, log[2].seq)?, "cursor");
+        assert_eq!(store.journal().checkpoint(id, log[2].seq)?, "cursor");
         assert_eq!(log[2].envelope.caused_by, Some(start));
         assert!(matches!(
             log[3].envelope.event,
@@ -283,15 +283,15 @@ mod tests {
     #[tokio::test]
     async fn completion_before_cancel_execution_rejects_the_stale_request() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let store = DialogStore::open(&dir.path().join("db"))?;
+        let store = MachineStore::open(&dir.path().join("db"))?;
         let (mut executor, id, start) = setup(&store)?;
         executor.start(id, |_| async move { answer(start) })?;
         let seq = store.append(id, Event::Cancel)?;
-        let command = store.since(seq - 1)?[0].envelope.id;
+        let command = store.journal().since(seq - 1)?[0].envelope.id;
         executor.drain().await?;
         assert!(executor.active_at(id, seq));
         executor.cancel(id, command)?;
-        let log = store.since(seq)?;
+        let log = store.journal().since(seq)?;
         assert_eq!(log.len(), 2);
         assert!(matches!(log[0].envelope.event, Event::Answer { .. }));
         assert!(matches!(

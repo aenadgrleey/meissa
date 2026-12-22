@@ -1,8 +1,8 @@
 //! Machine scheduling rules. The caller supplies task ownership, time and projected facts.
 use crate::{
-    DialogId, Envelope, EventId,
-    projections::{DialogState, State},
-    store::Event,
+    DialogId, EventId,
+    projection::{Command, Pending},
+    scheduling::{DialogState, State},
 };
 use uuid::Uuid;
 
@@ -18,7 +18,7 @@ pub(crate) enum DialogEffect {
 
 pub(crate) enum Effect {
     Dialog(DialogId, DialogEffect),
-    ResumeProvider(String),
+    ResumeProvider { provider: String, deadline: i64 },
 }
 
 pub(crate) fn decide(state: State<'_>) -> Vec<Effect> {
@@ -26,7 +26,10 @@ pub(crate) fn decide(state: State<'_>) -> Vec<Effect> {
     if let Some((provider, at)) = state.deadline
         && at <= state.now
     {
-        effects.push(Effect::ResumeProvider(provider.to_owned()));
+        effects.push(Effect::ResumeProvider {
+            provider: provider.to_owned(),
+            deadline: at,
+        });
     }
     for dialog in state.dialogs {
         let actions = decide_dialog(&dialog.state, dialog.pending());
@@ -42,7 +45,7 @@ pub(crate) fn decide(state: State<'_>) -> Vec<Effect> {
 /// Resolve every cancellation against the task that exists before new work starts.
 fn decide_dialog<'a>(
     state: &DialogState<'_>,
-    pending: impl IntoIterator<Item = &'a Envelope>,
+    pending: impl IntoIterator<Item = &'a Pending>,
 ) -> Vec<DialogEffect> {
     let mut effects = decide_cancellation(state);
     if !state.active {
@@ -74,7 +77,7 @@ fn decide_cancellation(state: &DialogState<'_>) -> Vec<DialogEffect> {
 // A provider result or a switch changes the snapshot. Only the first batch is eligible.
 fn decide_dispatch<'a>(
     state: &DialogState<'_>,
-    pending: impl Iterator<Item = &'a Envelope>,
+    pending: impl Iterator<Item = &'a Pending>,
 ) -> Option<DialogEffect> {
     // On restart, check an uncertain attempt once even if the dialog was blocked.
     if state.unfinished && (state.startup || !state.blocked) {
@@ -86,27 +89,33 @@ fn decide_dispatch<'a>(
 
     let mut pending = pending.peekable();
     let first = pending.peek()?;
-    match &first.event {
-        Event::Switch(_) if !state.has_answer => Some(DialogEffect::Switch(first.id)),
+    match &first.command {
+        Command::Switch(_) if !state.has_answer => Some(DialogEffect::Switch(first.id)),
         _ if state.provider_paused => None,
-        Event::Switch(_) => Some(DialogEffect::Summarize(first.id)),
-        Event::Message(..) => {
+        Command::Switch(_) => Some(DialogEffect::Summarize(first.id)),
+        Command::Message(..) => {
             let ids = pending
-                .map_while(|e| match &e.event {
-                    Event::Message(id, _) => Some(*id),
+                .map_while(|e| match &e.command {
+                    Command::Message(id) => Some(*id),
                     _ => None,
                 })
                 .collect();
             Some(DialogEffect::Send(ids))
         }
-        _ => unreachable!("Only messages and switches enter the dialog queue"),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::projection::Projection;
+    use crate::{Envelope, Event, projection::Projection};
+    fn pending(command: Command) -> Pending {
+        Pending {
+            seq: 1,
+            id: Uuid::new_v4(),
+            command,
+        }
+    }
     use anyhow::Result;
 
     fn envelope(event: Event) -> Envelope {
@@ -193,7 +202,7 @@ mod tests {
             active: true,
             ..Default::default()
         };
-        let queue = [envelope(Event::Message(Uuid::new_v4(), "first".into()))];
+        let queue = [pending(Command::Message(Uuid::new_v4()))];
         assert!(decide_dialog(&state, &queue).is_empty());
         state.unfinished = true;
         assert!(decide_dialog(&state, &queue).is_empty());
@@ -208,7 +217,7 @@ mod tests {
             startup: true,
             ..Default::default()
         };
-        let queue = [envelope(Event::Message(Uuid::new_v4(), "first".into()))];
+        let queue = [pending(Command::Message(Uuid::new_v4()))];
         assert!(decide_dialog(&state, &queue).is_empty());
         state.unfinished = true;
         assert_eq!(decide_dialog(&state, &queue), [DialogEffect::Reconcile]);
@@ -220,8 +229,11 @@ mod tests {
 
     #[test]
     fn provider_pause_only_prevents_new_submissions() {
-        let switches = [switch(), switch()];
-        let messages = [envelope(Event::Message(Uuid::new_v4(), "first".into()))];
+        let switches = [pending(Command::Switch(crate::Segment {
+            id: Uuid::new_v4(),
+            agent: "next".into(),
+        }))];
+        let messages = [pending(Command::Message(Uuid::new_v4()))];
         let mut state = DialogState {
             provider_paused: true,
             ..Default::default()
@@ -240,7 +252,7 @@ mod tests {
     #[test]
     fn multiple_cancellations_cannot_retarget_queued_work() {
         let [first, second, message] = [1, 2, 3].map(Uuid::from_u128);
-        let pending = [envelope(Event::Message(message, "next".into()))];
+        let pending = [pending(Command::Message(message))];
         let mut state = DialogState {
             active: true,
             pending_cancels: &[first, second],
@@ -272,7 +284,9 @@ mod tests {
         };
         assert!(at(100).is_empty());
         for now in [101, 102] {
-            assert!(matches!(at(now).as_slice(), [Effect::ResumeProvider(name)] if name == "main"));
+            assert!(
+                matches!(at(now).as_slice(), [Effect::ResumeProvider {provider, deadline:101}] if provider == "main")
+            );
         }
     }
 }

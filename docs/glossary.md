@@ -18,10 +18,11 @@ One word per thing. If a doc, a chat or the code needs a new word, add it here f
 
 - **Dialog**: one conversation that can involve several agents. Each dialog belongs to exactly one Machine, and only that Machine answers in it. If that Machine is off, new messages wait. Moving a dialog to another Machine is not designed yet.
 - **DialogSegment**: a continuous part of a dialog handled by one agent. Every agent switch starts a new segment, even when returning to a previous agent. Switching twice without sending a message still creates two new segments.
-- **DialogOrchestrator**: the Machine component that decides what to do next in each owned dialog and runs at most one task per dialog.
-- **DialogStore**: the local interface for appending, reading and observing dialog events.
+- **MachineOrchestrator**: the single scheduling loop for a Machine. It observes committed changes and clock ticks, selects effects and keeps at most one active task per dialog.
+- **MachineStore**: the local entry point for writes and subscriptions. It commits journal records and their projections together, then notifies subscribers.
+- **EventStore**: the journal inside MachineStore. It stores durable records and private data such as checkpoints. Readers can request records by sequence or dialog.
 - **Projection**: a view of the current state derived from durable records. A SQL query can compute it on demand or read rows maintained as records arrive.
-- **ProjectionStore**: a client-owned interface for reading and observing its projections. The [scheduling design](dialog-scheduling.md) describes its internal queries for Machine.
+- **ProjectionStore**: the component that maintains and reads the projections of a client. On Machine it provides [scheduling snapshots](dialog-scheduling.md) and directory queries.
 - **Effect**: an action selected by a client for the current state. Its executor may record the outcome as a new event.
 
 ## Event delivery

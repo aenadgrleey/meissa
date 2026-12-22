@@ -1,6 +1,6 @@
 use crate::session::Session;
 use anyhow::{Context, Result, ensure};
-use dialog_orchestrator::{DialogOrchestrator, DialogStore};
+use dialog_orchestrator::{MachineOrchestrator, MachineStore};
 use meissa_core::Connection;
 use std::{
     fs::{self, DirBuilder, File},
@@ -51,14 +51,14 @@ pub async fn run(root: &Path, path: &Path) -> Result<()> {
         );
         fs::remove_file(path)?;
     }
-    let store = DialogStore::open(&root.join("machine.db"))?;
+    let store = MachineStore::open(&root.join("machine.db"))?;
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let listener = UnixListener::bind(path)?;
     let _endpoint = SocketPath(path);
     fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
     let shutdown = CancellationToken::new();
-    let mut machine = tokio::spawn(DialogOrchestrator::new(store.clone()).run(shutdown.clone()));
+    let mut machine = tokio::spawn(MachineOrchestrator::new(store.clone()).run(shutdown.clone()));
     let mut clients = JoinSet::new();
     eprintln!("Machine listening at {}", path.display());
     loop {

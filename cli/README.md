@@ -39,7 +39,7 @@ Reconnect with `meissa`. Use `/list`, `/use DIALOG_ID` and `/history`. Plain tex
 
 ## How the CLI talks to Machine
 
-The [host](src/host.rs) starts one [DialogOrchestrator](../machine/orchestrator/src/orchestrator.rs). Each terminal starts its own [interactive app](../remote/README.md). [PlainTerminal](src/terminal.rs) translates lines into intents and renders the resulting changes. A [socket session](src/session.rs) handles requests and observes the shared `DialogStore`. Each client has an independent cursor.
+The [host](src/host.rs) starts one [MachineOrchestrator](../machine/orchestrator/src/orchestrator.rs). Each terminal starts its own [interactive app](../remote/README.md). [PlainTerminal](src/terminal.rs) translates lines into intents and renders the resulting changes. A [socket session](src/session.rs) handles requests and observes the shared `MachineStore`. Each client has an independent cursor.
 
 | Input or output | Path |
 | --- | --- |
@@ -56,7 +56,7 @@ A local one-second tick checks provider deadlines in memory. The CLI sees a comm
 
 ## Failure handling
 
-The [orchestrator](../machine/orchestrator/src/orchestrator.rs) projects provider pauses from durable events. [Policy](../machine/orchestrator/src/policy.rs) distinguishes provider-wide failures from dialog-specific failures. Queued messages stay in order during a pause. A pause applies to one registered provider name. Aliases for the same account are not linked. Already active requests can finish. There is no implicit switch to another account.
+The [store](../machine/orchestrator/src/store/projections.rs) saves provider pauses, dialog state and queue references with each journal write. The first launch after upgrading builds these projections from existing events. Later launches read pending work directly from SQLite. [Policy](../machine/orchestrator/src/policy.rs) distinguishes provider-wide failures from dialog-specific failures. Queued messages stay in order during a pause. A pause applies to one registered provider name. Aliases for the same account are not linked. Already active requests can finish. There is no implicit switch to another account.
 
 - A sign-in failure, exhausted quota, throttling or an unavailable provider pauses new sends across its dialogs. A future reset timestamp or positive retry delay schedules resumption. Otherwise `/resume NAME` explicitly releases all queues on that instance. A plain HTTP 429 carries no reset information here.
 - Context overflow and unclassified errors block that dialog until `/retry`. A queued switch stays behind earlier messages. Manual intervention may be necessary if the current agent cannot summarize.

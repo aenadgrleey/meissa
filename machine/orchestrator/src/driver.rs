@@ -3,7 +3,7 @@ use crate::{
     policy,
     projection::{Batch, Projection},
     registry::Agent,
-    store::{DialogStore, Entry, Event},
+    store::{Entry, Event, MachineStore},
 };
 use anyhow::{Context, Result, bail, ensure};
 use dialog_segment::{
@@ -26,20 +26,30 @@ struct Completed {
 }
 impl Work {
     pub fn prepare(
-        store: DialogStore,
+        store: MachineStore,
         id: Uuid,
         agent: Agent,
         provider: Arc<dyn Provider>,
         p: &Projection,
         batch: Batch,
     ) -> Result<Work> {
-        let summary = p.summary.map(|id| store.summary(id)).transpose()?;
+        let summary = p
+            .summary
+            .map(|id| store.journal().summary(id))
+            .transpose()?;
         Ok(Work {
             cause: p.flight.as_ref().map_or(batch.cause, |f| f.id),
+            history: store.projections().history(id, p)?,
+            messages: if batch.summary_for.is_some() {
+                vec![dialog_segment::Message::new(
+                    "Summarize this dialog for the next agent. Include decisions, user intent and open questions. Omit secrets.",
+                )]
+            } else {
+                store.journal().messages(id, &batch.inputs)?
+            },
             store,
             id,
             segment: p.segment.as_ref().context("Missing segment")?.id,
-            history: p.history.clone(),
             provider,
             batch,
             last_start: p.last_start,
@@ -55,14 +65,15 @@ impl Work {
 pub struct Work {
     cause: Uuid,
     provider_id: String,
-    store: DialogStore,
+    store: MachineStore,
     id: Uuid,
     segment: Uuid,
     provider: Arc<dyn Provider>,
     batch: Batch,
     instructions: String,
     summary: Option<String>,
-    history: Arc<Vec<(Vec<String>, String)>>,
+    history: Vec<(Vec<String>, String)>,
+    messages: Vec<dialog_segment::Message>,
     last_start: Option<i64>,
     last_answer: i64,
     recovery: Option<i64>,
@@ -82,7 +93,7 @@ impl Work {
     }
     fn attempt(&self, start: i64) -> Result<Attempt> {
         Ok(serde_json::from_str(
-            &self.store.checkpoint(self.id, start)?,
+            &self.store.journal().checkpoint(self.id, start)?,
         )?)
     }
     fn recover(&self, first: Uuid, mut stream: dialog_segment::EventStream) -> Result<Entry> {
@@ -123,7 +134,7 @@ impl Work {
     async fn execute(&mut self, cancel: CancellationToken) -> Result<Entry> {
         let cursor = if self.last_start.is_some() {
             let saved: Completed =
-                serde_json::from_str(&self.store.checkpoint(self.id, self.last_answer)?)?;
+                serde_json::from_str(&self.store.journal().checkpoint(self.id, self.last_answer)?)?;
             Some(Cursor::from_saved(saved.cursor))
         } else {
             None
@@ -157,7 +168,7 @@ impl Work {
             return self.recover(previous.context("Missing pending input")?.first, stream);
         }
         ensure!(stream.is_empty(), ProviderError::DeliveryUnknown);
-        let messages = self.batch.messages.clone();
+        let messages = std::mem::take(&mut self.messages);
         let started = match self.batch.summary_for {
             Some(covers_up_to) => Event::SummaryStarted {
                 segment: self.segment,

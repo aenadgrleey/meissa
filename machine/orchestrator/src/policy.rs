@@ -48,13 +48,13 @@ pub fn failure(provider: String, error: ProviderError, at: i64) -> Event {
     }
 }
 
-#[derive(Default)]
-pub struct ProviderAvailability(HashMap<String, (ProviderError, Option<i64>)>);
-impl ProviderAvailability {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
+pub(crate) fn extends_pause(current: Option<i64>, new: Option<i64>) -> bool {
+    current.is_some() && (new.is_none() || new > current)
+}
 
+#[derive(Default)]
+pub struct ProviderAvailability(pub(crate) HashMap<String, (ProviderError, Option<i64>)>);
+impl ProviderAvailability {
     pub fn get(&self, provider: &str) -> Option<&(ProviderError, Option<i64>)> {
         self.0.get(provider)
     }
@@ -70,7 +70,7 @@ impl ProviderAvailability {
                     .0
                     .entry(provider.clone())
                     .or_insert((error.clone(), *retry_at));
-                if pause.1.is_some() && (retry_at.is_none() || *retry_at > pause.1) {
+                if extends_pause(pause.1, *retry_at) {
                     *pause = (error.clone(), *retry_at);
                 }
             }

@@ -5,7 +5,7 @@ use tokio::time::{Duration, timeout};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-fn create(store: &DialogStore) -> Result<Uuid> {
+fn create(store: &MachineStore) -> Result<Uuid> {
     let id = Uuid::new_v4();
     store.append(
         id,
@@ -16,22 +16,22 @@ fn create(store: &DialogStore) -> Result<Uuid> {
     )?;
     Ok(id)
 }
-fn send(store: &DialogStore, id: Uuid, text: &str) -> Result<()> {
+fn send(store: &MachineStore, id: Uuid, text: &str) -> Result<()> {
     store.append(id, Event::Message(Uuid::new_v4(), text.into()))?;
     Ok(())
 }
-fn registries(store: &DialogStore) -> (AgentRegistry, ProviderRegistry) {
+fn registries(store: &MachineStore) -> (AgentRegistry, ProviderRegistry) {
     (
         AgentRegistry::open(store.clone()),
         ProviderRegistry::open(store.clone()),
     )
 }
-async fn drain(store: &DialogStore) -> Result<()> {
+async fn drain(store: &MachineStore) -> Result<()> {
     let shutdown = CancellationToken::new();
     shutdown.cancel();
     timeout(
         Duration::from_secs(10),
-        DialogOrchestrator::new(store.clone()).run(shutdown),
+        MachineOrchestrator::new(store.clone()).run(shutdown),
     )
     .await?
 }
@@ -41,8 +41,8 @@ async fn openai_rebuilds_text_context_across_restarts() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("lab.db");
     let id = {
-        let store = DialogStore::open(&path)?;
-        assert!(DialogStore::open(&path).is_err());
+        let store = MachineStore::open(&path)?;
+        assert!(MachineStore::open(&path).is_err());
         let (agents, providers) = registries(&store);
         assert!(agents.list()?.is_empty());
         assert!(agents.add("test", "unknown", "").is_err());
@@ -53,7 +53,7 @@ async fn openai_rebuilds_text_context_across_restarts() -> Result<()> {
         drain(&store).await?;
         id
     };
-    let store = DialogStore::open(&path)?;
+    let store = MachineStore::open(&path)?;
     send(&store, id, "next")?;
     drain(&store).await?;
     let req = server.requests();
@@ -69,6 +69,7 @@ async fn openai_rebuilds_text_context_across_restarts() -> Result<()> {
     assert!(req[1].get("previous_response_id").is_none());
     assert_eq!(
         store
+            .journal()
             .since(0)?
             .iter()
             .filter(|r| matches!(r.envelope.event, Event::Answer { .. }))
@@ -82,7 +83,7 @@ async fn openai_rebuilds_text_context_across_restarts() -> Result<()> {
 async fn busy_dialog_batches_three_inputs_and_does_not_block_another() -> Result<()> {
     let server = openai::Server::start().await;
     let temp = tempfile::tempdir()?;
-    let store = DialogStore::open(&temp.path().join("lab.db"))?;
+    let store = MachineStore::open(&temp.path().join("lab.db"))?;
     let (agents, providers) = registries(&store);
     providers.add("local", ProviderConfig::Fixture(server.port))?;
     agents.add("test", "local", "")?;
@@ -90,7 +91,7 @@ async fn busy_dialog_batches_three_inputs_and_does_not_block_another() -> Result
     let second = create(&store)?;
     let mut deltas = store.live();
     let shutdown = CancellationToken::new();
-    let task = tokio::spawn(DialogOrchestrator::new(store.clone()).run(shutdown.clone()));
+    let task = tokio::spawn(MachineOrchestrator::new(store.clone()).run(shutdown.clone()));
     send(&store, first, "stall")?;
     assert_eq!(
         timeout(Duration::from_secs(5), deltas.recv())
@@ -116,7 +117,7 @@ async fn busy_dialog_batches_three_inputs_and_does_not_block_another() -> Result
     assert_eq!(req[2]["input"].as_array().unwrap().len(), 3);
     assert_eq!(req[2]["input"][0]["content"], "B");
     assert_eq!(req[2]["input"][2]["content"], "D");
-    let log = store.since(0)?;
+    let log = store.journal().since(0)?;
     let command = log
         .iter()
         .find(|r| matches!(r.envelope.event, Event::Cancel))
@@ -175,7 +176,7 @@ async fn subscription_limit_pauses_only_this_instance_and_survives_restart() -> 
         Ok::<_, anyhow::Error>(inputs)
     });
     {
-        let store = DialogStore::open(&path)?;
+        let store = MachineStore::open(&path)?;
         let (agents, providers) = registries(&store);
         providers.add("main", ProviderConfig::Fixture(port))?;
         providers.add("other", ProviderConfig::Fixture(good.port))?;
@@ -184,7 +185,7 @@ async fn subscription_limit_pauses_only_this_instance_and_survives_restart() -> 
         first = create(&store)?;
         send(&store, first, "first")?;
         drain(&store).await?;
-        let events = store.since(0)?;
+        let events = store.journal().since(0)?;
         assert!(matches!(
             &events.last().unwrap().envelope.event,
             Event::ProviderFailed {
@@ -197,7 +198,7 @@ async fn subscription_limit_pauses_only_this_instance_and_survives_restart() -> 
             !serde_json::to_string(&events.last().unwrap().envelope.event)?.contains("private")
         );
     }
-    let store = DialogStore::open(&path)?;
+    let store = MachineStore::open(&path)?;
     let second = create(&store)?;
     send(&store, second, "second")?;
     send(&store, first, "later")?;
@@ -214,6 +215,7 @@ async fn subscription_limit_pauses_only_this_instance_and_survives_restart() -> 
     assert_eq!(good.requests().len(), 1);
     assert_eq!(
         store
+            .journal()
             .since(0)?
             .iter()
             .filter(|r| matches!(r.envelope.event, Event::AnswerStarted { .. }))
@@ -232,6 +234,7 @@ async fn subscription_limit_pauses_only_this_instance_and_survives_restart() -> 
     assert!(inputs[1..].contains(&json!([{"role":"user","content":"second"}])));
     assert_eq!(
         store
+            .journal()
             .since(0)?
             .iter()
             .filter(|r| matches!(r.envelope.event, Event::Answer { .. }))
@@ -245,7 +248,7 @@ async fn subscription_limit_pauses_only_this_instance_and_survives_restart() -> 
 async fn unconfirmed_delivery_never_replays_on_retry() -> Result<()> {
     let server = openai::Server::start().await;
     let tmp = tempfile::tempdir()?;
-    let store = DialogStore::open(&tmp.path().join("db"))?;
+    let store = MachineStore::open(&tmp.path().join("db"))?;
     let (agents, providers) = registries(&store);
     providers.add("local", ProviderConfig::Fixture(server.port))?;
     agents.add("test", "local", "")?;
@@ -253,7 +256,7 @@ async fn unconfirmed_delivery_never_replays_on_retry() -> Result<()> {
     send(&store, id, "truncated")?;
     drain(&store).await?;
     assert!(matches!(
-        store.since(0)?.last().unwrap().envelope.event,
+        store.journal().since(0)?.last().unwrap().envelope.event,
         Event::ProviderFailed {
             error: ProviderError::DeliveryUnknown,
             ..
@@ -264,7 +267,7 @@ async fn unconfirmed_delivery_never_replays_on_retry() -> Result<()> {
     drain(&store).await?;
     assert_eq!(server.requests().len(), 1);
     assert!(matches!(
-        store.since(0)?.last().unwrap().envelope.event,
+        store.journal().since(0)?.last().unwrap().envelope.event,
         Event::DeliveryUncertain { .. }
     ));
     Ok(())
@@ -310,7 +313,7 @@ async fn websocket_alternates_two_dialogs_then_rebuilds_roles_after_restart() ->
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let port = listener.local_addr()?.port();
     let temp = tempfile::tempdir()?;
-    let store = DialogStore::open(&temp.path().join("db"))?;
+    let store = MachineStore::open(&temp.path().join("db"))?;
     let (agents, providers) = registries(&store);
     providers.add("local", ProviderConfig::Fixture(port))?;
     agents.add("test", "local", "")?;
@@ -352,7 +355,7 @@ async fn websocket_alternates_two_dialogs_then_rebuilds_roles_after_restart() ->
     });
     let mut changes = store.subscribe();
     let shutdown = CancellationToken::new();
-    let orchestrator = tokio::spawn(DialogOrchestrator::new(store.clone()).run(shutdown.clone()));
+    let orchestrator = tokio::spawn(MachineOrchestrator::new(store.clone()).run(shutdown.clone()));
     for (id, input) in [
         (id, "first"),
         (other, "other"),
@@ -364,6 +367,7 @@ async fn websocket_alternates_two_dialogs_then_rebuilds_roles_after_restart() ->
             loop {
                 changes.changed().await?;
                 if store
+                    .journal()
                     .since(start)?
                     .iter()
                     .any(|r| matches!(r.envelope.event, Event::Answer { .. }))
@@ -386,7 +390,7 @@ async fn websocket_alternates_two_dialogs_then_rebuilds_roles_after_restart() ->
 #[test]
 fn event_and_checkpoint_rollback_together_without_notification() -> Result<()> {
     let temp = tempfile::tempdir()?;
-    let store = DialogStore::open(&temp.path().join("db"))?;
+    let store = MachineStore::open(&temp.path().join("db"))?;
     let changes = store.subscribe();
     store.db().execute_batch("CREATE TRIGGER interrupt_checkpoint BEFORE INSERT ON driver_checkpoints BEGIN SELECT RAISE(ABORT,'disk failure'); END;")?;
     let id = Uuid::new_v4();
@@ -405,7 +409,7 @@ fn event_and_checkpoint_rollback_together_without_notification() -> Result<()> {
             )
             .is_err()
     );
-    assert!(store.since(0)?.is_empty());
+    assert!(store.journal().since(0)?.is_empty());
     assert!(!changes.has_changed()?);
     Ok(())
 }
@@ -413,13 +417,13 @@ fn event_and_checkpoint_rollback_together_without_notification() -> Result<()> {
 #[tokio::test]
 async fn older_database_keeps_history_after_upgrade() -> Result<()> {
     let temp = tempfile::tempdir()?;
-    let store = DialogStore::open(&temp.path().join("db"))?;
+    let store = MachineStore::open(&temp.path().join("db"))?;
     let server = openai::Server::start().await;
     let (agents, providers) = registries(&store);
     providers.add("local", ProviderConfig::Fixture(server.port))?;
     agents.add("test", "local", "")?;
     let id = create(&store)?;
-    let Event::Created(seg) = store.since(0)?.remove(0).envelope.event else {
+    let Event::Created(seg) = store.journal().since(0)?.remove(0).envelope.event else {
         unreachable!()
     };
     let first = Uuid::new_v4();
@@ -437,6 +441,9 @@ async fn older_database_keeps_history_after_upgrade() -> Result<()> {
             ],
         )?;
     }
+    // The old writer did not know about the projection cursor.
+    drop((agents, providers, store));
+    let store = MachineStore::open(&temp.path().join("db"))?;
     send(&store, id, "next")?;
     drain(&store).await?;
     assert_eq!(server.requests().len(), 1);
@@ -444,7 +451,7 @@ async fn older_database_keeps_history_after_upgrade() -> Result<()> {
         server.requests()[0]["input"][1],
         json!({"role":"assistant","content":"old answer"})
     );
-    let public = store.since(input + 2)?;
+    let public = store.journal().since(input + 2)?;
     assert!(
         public
             .iter()
@@ -499,15 +506,14 @@ fn arrival_during_selection_does_not_expand_the_started_batch() -> Result<()> {
     }
     assert_eq!(p.pending().count(), 1);
     let pending = p.message_batch(&[later])?;
-    assert_eq!(pending.messages.len(), 1);
-    assert_eq!(pending.messages[0].id, later);
+    assert_eq!(pending.inputs, [3]);
     Ok(())
 }
 
 #[test]
 fn old_provider_registrations_select_the_same_websocket_driver() -> Result<()> {
     let temp = tempfile::tempdir()?;
-    let store = DialogStore::open(&temp.path().join("db"))?;
+    let store = MachineStore::open(&temp.path().join("db"))?;
     let registry = ProviderRegistry::open(store.clone());
     for (id, config, expected) in [
         ("legacy", json!("OpenAi"), None),
@@ -534,7 +540,7 @@ fn old_provider_registrations_select_the_same_websocket_driver() -> Result<()> {
 async fn another_orchestrator_cannot_take_the_same_queue_while_running() -> Result<()> {
     let server = openai::Server::start().await;
     let temp = tempfile::tempdir()?;
-    let store = DialogStore::open(&temp.path().join("db"))?;
+    let store = MachineStore::open(&temp.path().join("db"))?;
     let (agents, providers) = registries(&store);
     providers.add("local", ProviderConfig::Fixture(server.port))?;
     agents.add("test", "local", "")?;
@@ -542,7 +548,7 @@ async fn another_orchestrator_cannot_take_the_same_queue_while_running() -> Resu
     let mut deltas = store.live();
     send(&store, id, "stall")?;
     let stop = CancellationToken::new();
-    let task = tokio::spawn(DialogOrchestrator::new(store.clone()).run(stop.clone()));
+    let task = tokio::spawn(MachineOrchestrator::new(store.clone()).run(stop.clone()));
     timeout(Duration::from_secs(5), deltas.recv()).await??;
     let err = drain(&store).await.unwrap_err();
     assert!(err.to_string().contains("already running"));
@@ -555,7 +561,7 @@ async fn another_orchestrator_cannot_take_the_same_queue_while_running() -> Resu
     drain(&store).await?;
     assert_eq!(server.requests().len(), 2);
     assert!(matches!(
-        store.since(0)?.last().unwrap().envelope.event,
+        store.journal().since(0)?.last().unwrap().envelope.event,
         Event::Answer { .. }
     ));
     Ok(())
@@ -565,7 +571,7 @@ async fn another_orchestrator_cannot_take_the_same_queue_while_running() -> Resu
 async fn replay_finishes_all_pages_before_scheduling_a_dialog() -> Result<()> {
     let server = openai::Server::start().await;
     let temp = tempfile::tempdir()?;
-    let store = DialogStore::open(&temp.path().join("db"))?;
+    let store = MachineStore::open(&temp.path().join("db"))?;
     let (agents, providers) = registries(&store);
     providers.add("local", ProviderConfig::Fixture(server.port))?;
     agents.add("test", "local", "")?;
@@ -576,12 +582,12 @@ async fn replay_finishes_all_pages_before_scheduling_a_dialog() -> Result<()> {
         store.append(id, Event::Retry)?;
     }
     send(&store, id, "first")?;
-    assert_eq!(store.since(0)?.last().unwrap().seq, 256);
+    assert_eq!(store.journal().since(0)?.last().unwrap().seq, 256);
     drain(&store).await?;
-    let end = store.since(0)?.last().unwrap().seq;
+    let end = store.journal().since(0)?.last().unwrap().seq;
     assert_eq!(end, 258);
     drain(&store).await?;
-    assert!(store.since(end)?.is_empty());
+    assert!(store.journal().since(end)?.is_empty());
     assert_eq!(server.requests().len(), 1);
     Ok(())
 }
@@ -590,14 +596,14 @@ async fn replay_finishes_all_pages_before_scheduling_a_dialog() -> Result<()> {
 fn feedback_requires_a_real_command_in_this_dialog() -> Result<()> {
     use crate::store::Entry;
     let dir = tempfile::tempdir()?;
-    let store = DialogStore::open(&dir.path().join("db"))?;
+    let store = MachineStore::open(&dir.path().join("db"))?;
     let (agents, providers) = registries(&store);
     providers.add("local", ProviderConfig::OpenAi { account: None })?;
     agents.add("test", "local", "")?;
     let id = create(&store)?;
     let other = create(&store)?;
     store.append(id, Event::Cancel)?;
-    let command = store.since(0)?.last().unwrap().envelope.id;
+    let command = store.journal().since(0)?.last().unwrap().envelope.id;
     let feedback = || Entry::from(Event::CommandAccepted);
     assert!(store.commit(id, feedback()).is_err());
     assert!(
@@ -609,7 +615,7 @@ fn feedback_requires_a_real_command_in_this_dialog() -> Result<()> {
     let (_, fact) = store.commit(id, Entry::from(Event::Cancelled).caused_by(command))?;
     assert!(store.commit(id, feedback().caused_by(fact)).is_err());
     assert!(store.append(id, Event::CommandAccepted).is_err());
-    assert_eq!(store.since(0)?.len(), 4);
+    assert_eq!(store.journal().since(0)?.len(), 4);
     Ok(())
 }
 
@@ -642,8 +648,8 @@ fn legacy_summary_moves_to_private_storage_and_ids_survive_reopen() -> Result<()
         }
         db.execute("INSERT INTO driver_checkpoints VALUES(4,'saved')", [])?;
     }
-    let store = DialogStore::open(&path)?;
-    let records = store.since(0)?;
+    let store = MachineStore::open(&path)?;
+    let records = store.journal().since(0)?;
     assert!(
         records
             .iter()
@@ -655,8 +661,11 @@ fn legacy_summary_moves_to_private_storage_and_ids_survive_reopen() -> Result<()
     assert!(
         matches!(records[6].envelope.event,Event::SummaryFinished{covers_up_to} if covers_up_to==records[3].envelope.id)
     );
-    assert_eq!(store.summary(records[6].envelope.id)?, "private summary");
-    assert_eq!(store.checkpoint(id, 4)?, "saved");
+    assert_eq!(
+        store.journal().summary(records[6].envelope.id)?,
+        "private summary"
+    );
+    assert_eq!(store.journal().checkpoint(id, 4)?, "saved");
     let ids: Vec<_> = records.iter().map(|r| r.envelope.id).collect();
     let mut p = projection::Projection::default();
     for r in records {
@@ -665,16 +674,17 @@ fn legacy_summary_moves_to_private_storage_and_ids_survive_reopen() -> Result<()
     }
     assert_eq!(p.segment.unwrap().id, b);
     drop(store);
-    let store = DialogStore::open(&path)?;
+    let store = MachineStore::open(&path)?;
     assert_eq!(
         ids,
         store
+            .journal()
             .since(0)?
             .iter()
             .map(|r| r.envelope.id)
             .collect::<Vec<_>>()
     );
-    assert_eq!(store.summary(ids[6])?, "private summary");
+    assert_eq!(store.journal().summary(ids[6])?, "private summary");
     Ok(())
 }
 
@@ -692,7 +702,7 @@ fn invalid_legacy_summary_aborts_schema_upgrade() -> Result<()> {
         [Uuid::new_v4().to_string(), payload.clone()],
     )?;
     drop(db);
-    assert!(DialogStore::open(&path).is_err());
+    assert!(MachineStore::open(&path).is_err());
     let db = rusqlite::Connection::open(&path)?;
     assert_eq!(
         db.query_row(
@@ -740,7 +750,7 @@ fn shared_envelope_excludes_local_positions_and_provider_diagnostics() -> Result
 fn ephemeral_updates_are_live_only() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("db");
-    let store = DialogStore::open(&path)?;
+    let store = MachineStore::open(&path)?;
     let mut live = store.live();
     let changes = store.subscribe();
     let id = Uuid::new_v4();
@@ -776,10 +786,10 @@ fn ephemeral_updates_are_live_only() -> Result<()> {
     );
     assert!(matches!(update.event,Event::AnswerDelta{text} if text=="fragment"));
     assert!(!changes.has_changed()?);
-    assert!(store.since(0)?.is_empty());
+    assert!(store.journal().since(0)?.is_empty());
     assert!(store.live().try_recv().is_err());
     drop(store);
-    assert!(DialogStore::open(&path)?.since(0)?.is_empty());
+    assert!(MachineStore::open(&path)?.journal().since(0)?.is_empty());
     Ok(())
 }
 
@@ -790,20 +800,20 @@ async fn restart_closes_an_unconfirmed_cancel_once_before_new_work() -> Result<(
     let tmp = tempfile::tempdir()?;
     let path = tmp.path().join("db");
     let (id, cancel, after) = {
-        let store = DialogStore::open(&path)?;
+        let store = MachineStore::open(&path)?;
         let (agents, providers) = registries(&store);
         providers.add("local", ProviderConfig::Fixture(server.port))?;
         agents.add("test", "local", "")?;
         let id = create(&store)?;
         store.append(id, Event::Cancel)?;
-        let cancel = store.since(0)?.last().unwrap().envelope.id;
+        let cancel = store.journal().since(0)?.last().unwrap().envelope.id;
         let (after, _) = store.commit(id, Entry::from(Event::CommandAccepted).caused_by(cancel))?;
         (id, cancel, after)
     };
-    let store = DialogStore::open(&path)?;
+    let store = MachineStore::open(&path)?;
     send(&store, id, "next")?;
     drain(&store).await?;
-    let log = store.since(after)?;
+    let log = store.journal().since(after)?;
     assert!(matches!(
         log[1].envelope.event,
         Event::CommandFailed {
@@ -816,7 +826,7 @@ async fn restart_closes_an_unconfirmed_cancel_once_before_new_work() -> Result<(
         Event::Answer { .. }
     ));
     drain(&store).await?;
-    assert!(store.since(log.last().unwrap().seq)?.is_empty());
+    assert!(store.journal().since(log.last().unwrap().seq)?.is_empty());
     assert_eq!(server.requests().len(), 1);
     Ok(())
 }
@@ -825,7 +835,7 @@ async fn restart_closes_an_unconfirmed_cancel_once_before_new_work() -> Result<(
 fn answer_racing_cancel_commits_checkpoint_and_feedback_atomically() -> Result<()> {
     use store::Entry;
     let tmp = tempfile::tempdir()?;
-    let store = DialogStore::open(&tmp.path().join("db"))?;
+    let store = MachineStore::open(&tmp.path().join("db"))?;
     let (agents, providers) = registries(&store);
     providers.add("local", ProviderConfig::OpenAi { account: None })?;
     agents.add("test", "local", "")?;
@@ -833,7 +843,7 @@ fn answer_racing_cancel_commits_checkpoint_and_feedback_atomically() -> Result<(
     let message = Uuid::new_v4();
     store.append(id, Event::Message(message, "first".into()))?;
     let mut projection = projection::Projection::default();
-    for r in store.since(0)? {
+    for r in store.journal().since(0)? {
         projection.apply(r)?;
     }
     let (_, start) = store.commit(
@@ -845,7 +855,7 @@ fn answer_racing_cancel_commits_checkpoint_and_feedback_atomically() -> Result<(
         .into(),
     )?;
     store.append(id, Event::Cancel)?;
-    let cancel = store.since(0)?.last().unwrap().envelope.id;
+    let cancel = store.journal().since(0)?.last().unwrap().envelope.id;
     let (after, _) = store.commit(id, Entry::from(Event::CommandAccepted).caused_by(cancel))?;
     let completion = || {
         executor::decide_completion(
@@ -865,16 +875,16 @@ fn answer_racing_cancel_commits_checkpoint_and_feedback_atomically() -> Result<(
         WHEN NEW.payload LIKE '%CommandFailed%' BEGIN SELECT RAISE(ABORT, 'disk failure'); END;",
     )?;
     assert!(store.commit_all(id, completion()).is_err());
-    assert!(store.since(after)?.is_empty());
+    assert!(store.journal().since(after)?.is_empty());
     assert!(!changes.has_changed()?);
     store
         .db()
         .execute_batch("DROP TRIGGER interrupt_feedback")?;
     store.commit_all(id, completion())?;
-    let log = store.since(after)?;
+    let log = store.journal().since(after)?;
     assert_eq!(log.len(), 2);
     assert_eq!(log[0].envelope.caused_by, Some(start));
-    assert_eq!(store.checkpoint(id, log[0].seq)?, "cursor");
+    assert_eq!(store.journal().checkpoint(id, log[0].seq)?, "cursor");
     assert_eq!(log[1].envelope.caused_by, Some(cancel));
     assert!(matches!(
         log[1].envelope.event,
@@ -890,7 +900,7 @@ fn answer_racing_cancel_commits_checkpoint_and_feedback_atomically() -> Result<(
 async fn result_write_failure_stops_dispatch_without_resending() -> Result<()> {
     let server = openai::Server::start().await;
     let dir = tempfile::tempdir()?;
-    let store = DialogStore::open(&dir.path().join("db"))?;
+    let store = MachineStore::open(&dir.path().join("db"))?;
     let (agents, providers) = registries(&store);
     providers.add("local", ProviderConfig::Fixture(server.port))?;
     agents.add("test", "local", "")?;
@@ -907,7 +917,7 @@ async fn result_write_failure_stops_dispatch_without_resending() -> Result<()> {
     );
     assert_eq!(server.requests().len(), 1);
     assert!(matches!(
-        store.since(0)?.last().unwrap().envelope.event,
+        store.journal().since(0)?.last().unwrap().envelope.event,
         Event::AnswerStarted { .. }
     ));
     Ok(())
@@ -920,7 +930,7 @@ async fn imported_history_survives_restart_without_executing_old_turns() -> Resu
     let path = temp.path().join("context.db");
     let dialog = Uuid::new_v4();
     {
-        let store = DialogStore::open(&path)?;
+        let store = MachineStore::open(&path)?;
         let (agents, providers) = registries(&store);
         providers.add("local", ProviderConfig::Fixture(server.port))?;
         agents.add("test", "local", "")?;
@@ -934,7 +944,7 @@ async fn imported_history_survives_restart_without_executing_old_turns() -> Resu
         )?;
         send(&store, dialog, "current")?;
     }
-    let store = DialogStore::open(&path)?;
+    let store = MachineStore::open(&path)?;
     drain(&store).await?;
     let requests = server.requests();
     assert_eq!(requests.len(), 1);
@@ -946,7 +956,7 @@ async fn imported_history_survives_restart_without_executing_old_turns() -> Resu
             {"role":"user","content":"current"}
         ])
     );
-    let records = store.since(0)?;
+    let records = store.journal().since(0)?;
     assert_eq!(
         records
             .iter()
@@ -959,7 +969,7 @@ async fn imported_history_survives_restart_without_executing_old_turns() -> Resu
         .find(|r| matches!(r.envelope.event, Event::AnswerStarted { .. }))
         .unwrap();
     assert!(store.cancel_answer(dialog, start.envelope.id).is_err());
-    assert_eq!(store.since(0)?.len(), records.len());
+    assert_eq!(store.journal().since(0)?.len(), records.len());
     Ok(())
 }
 
@@ -968,7 +978,7 @@ async fn exercise_exec(approve: bool, disconnect: bool) -> Result<()> {
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("exec.db");
     let marker = temp.path().join("marker");
-    let store = DialogStore::open(&path)?;
+    let store = MachineStore::open(&path)?;
     let (agents, providers) = registries(&store);
     providers.add("local", ProviderConfig::Fixture(server.port))?;
     agents.add("test", "local", "")?;
@@ -1006,7 +1016,7 @@ async fn exercise_exec(approve: bool, disconnect: bool) -> Result<()> {
         serde_json::from_str::<serde_json::Value>(&result)?["status"],
         expected
     );
-    let records = store.since(0)?;
+    let records = store.journal().since(0)?;
     assert!(!records.iter().any(|r| matches!(
         r.envelope.event,
         Event::ToolCallStarted { .. } | Event::ToolCallFinished { .. }
@@ -1023,7 +1033,7 @@ async fn exercise_exec(approve: bool, disconnect: bool) -> Result<()> {
         drop(agents);
         drop(providers);
         drop(store);
-        let store = DialogStore::open(&path)?;
+        let store = MachineStore::open(&path)?;
         drain(&store).await?;
         store.append(id, Event::Retry)?;
         drain(&store).await?;
@@ -1051,4 +1061,329 @@ async fn denied_exec_never_starts_a_process() -> Result<()> {
 #[tokio::test]
 async fn interrupted_followup_never_repeats_the_command() -> Result<()> {
     exercise_exec(true, true).await
+}
+
+#[test]
+fn projection_failure_rolls_back_the_entire_write_without_a_wake() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = MachineStore::open(&dir.path().join("db"))?;
+    let (agents, providers) = registries(&store);
+    providers.add("local", ProviderConfig::OpenAi { account: None })?;
+    agents.add("test", "local", "")?;
+    let id = create(&store)?;
+    let changes = store.subscribe();
+    let before = *changes.borrow();
+    store.db().execute_batch(
+        "CREATE TRIGGER fail_progress BEFORE UPDATE ON projection_progress
+         BEGIN SELECT RAISE(ABORT, 'projection write failed'); END;",
+    )?;
+    let error = send(&store, id, "rolled back").unwrap_err();
+    assert!(error.to_string().contains("projection write failed"));
+    assert!(!changes.has_changed()?);
+    assert!(store.journal().since(before)?.is_empty());
+    {
+        let state = store.projections().dialog(id)?;
+        let db = store.db();
+        assert_eq!(state.pending().count(), 0);
+        let positions: (i64, i64, bool) = db.query_row(
+            "SELECT seq,updated_seq,has_work FROM projection_progress,dialog_states",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        assert_eq!(positions, (before, before, false));
+        db.execute_batch("DROP TRIGGER fail_progress")?;
+    }
+    send(&store, id, "retry")?;
+    assert!(changes.has_changed()?);
+    assert_eq!(store.projections().dialog(id)?.pending().count(), 1);
+    Ok(())
+}
+
+#[test]
+fn sqlite_matches_replay_through_batches_switches_and_rebuild() -> Result<()> {
+    use crate::projection::Projection;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("db");
+    let store = MachineStore::open(&path)?;
+    let (agents, providers) = registries(&store);
+    providers.add("local", ProviderConfig::OpenAi { account: None })?;
+    agents.add("test", "local", "")?;
+    let id = create(&store)?;
+    let mut reference = Projection::default();
+    let mut seq = 0;
+    let mut check = |store: &MachineStore| -> Result<()> {
+        for r in store.journal().since(seq)? {
+            seq = r.seq;
+            reference.apply(r)?;
+        }
+        let p = store.projections().dialog(id)?;
+        assert_eq!(serde_json::to_value(&p)?, serde_json::to_value(&reference)?);
+        let queue = |p: &Projection| {
+            p.pending()
+                .map(|q| (q.seq, q.id, serde_json::to_string(&q.command).unwrap()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(queue(&p), queue(&reference));
+        Ok(())
+    };
+    check(&store)?;
+    let segment = store.projections().dialog(id)?.segment.unwrap().id;
+    let a = Uuid::new_v4();
+    let b = Uuid::new_v4();
+    let later = Uuid::new_v4();
+    for (mid, text) in [(a, "one"), (b, "two"), (later, "three")] {
+        store.append(id, Event::Message(mid, text.into()))?;
+        check(&store)?;
+    }
+    let (_, start) = store.commit(
+        id,
+        Event::AnswerStarted {
+            segment,
+            messages: vec![a, b],
+        }
+        .into(),
+    )?;
+    check(&store)?;
+    let (_, answer) = store.commit(
+        id,
+        store::Entry::from(Event::Answer {
+            text: "done".into(),
+        })
+        .caused_by(start),
+    )?;
+    check(&store)?;
+    let p = store.projections().dialog(id)?;
+    assert_eq!(
+        store.projections().history(id, &p)?,
+        vec![(vec!["one".to_owned(), "two".to_owned()], "done".to_owned())]
+    );
+    assert_eq!(
+        store
+            .journal()
+            .messages(id, &p.message_batch(&[later])?.inputs)?[0]
+            .text,
+        "three"
+    );
+    store.commit(
+        id,
+        Event::AnswerStarted {
+            segment,
+            messages: vec![later],
+        }
+        .into(),
+    )?;
+    check(&store)?;
+    store.commit(id, Event::Cancelled.into())?;
+    check(&store)?;
+    let next = Segment {
+        id: Uuid::new_v4(),
+        agent: "test".into(),
+    };
+    store.append(id, Event::Switch(next.clone()))?;
+    check(&store)?;
+    store.commit(
+        id,
+        Event::SummaryStarted {
+            segment,
+            covers_up_to: answer,
+        }
+        .into(),
+    )?;
+    check(&store)?;
+    store.commit(
+        id,
+        store::Entry {
+            summary: Some("private".into()),
+            ..Event::SummaryFinished {
+                covers_up_to: answer,
+            }
+            .into()
+        },
+    )?;
+    check(&store)?;
+    send(&store, id, "waiting")?;
+    check(&store)?;
+    store
+        .db()
+        .execute("UPDATE projection_progress SET version=0", [])?;
+    drop((agents, providers, store));
+    let store = MachineStore::open(&path)?;
+    check(&store)?;
+    let p = store.projections().dialog(id)?;
+    assert_eq!(p.segment.as_ref().unwrap().id, next.id);
+    assert_eq!(store.journal().summary(p.summary.unwrap())?, "private");
+    assert!(store.projections().history(id, &p)?.is_empty());
+    assert_eq!(p.pending().count(), 1);
+    Ok(())
+}
+
+#[test]
+fn rebuild_resumes_at_last_committed_page_and_skips_idle_history() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("db");
+    let id = {
+        let store = MachineStore::open(&path)?;
+        let (agents, providers) = registries(&store);
+        providers.add("local", ProviderConfig::OpenAi { account: None })?;
+        agents.add("test", "local", "")?;
+        let id = create(&store)?;
+        for _ in 0..255 {
+            store.append(id, Event::Retry)?;
+        }
+        id
+    };
+    // Simulate an old writer, including one record that will abort page two.
+    let db = rusqlite::Connection::open(&path)?;
+    db.execute_batch("DROP TABLE projection_progress")?;
+    let insert = |payload: &str| -> Result<()> {
+        db.execute(
+            "INSERT INTO events(dialog,payload,event_id,created_at) VALUES(?,?,?,0)",
+            [
+                id.to_string(),
+                payload.to_string(),
+                Uuid::new_v4().to_string(),
+            ],
+        )?;
+        Ok(())
+    };
+    insert(&serde_json::to_string(&Event::Message(
+        Uuid::new_v4(),
+        "queued".into(),
+    ))?)?;
+    insert("invalid")?;
+    drop(db);
+    assert!(MachineStore::open(&path).is_err());
+    let db = rusqlite::Connection::open(&path)?;
+    let progress: i64 = db.query_row("SELECT seq FROM projection_progress", [], |r| r.get(0))?;
+    assert_eq!(progress, 256);
+    // Poison a covered record to detect any replay of page one, including on a clean restart.
+    db.execute("UPDATE events SET payload='invalid' WHERE seq=2", [])?;
+    db.execute(
+        "UPDATE events SET payload=? WHERE seq=258",
+        [serde_json::to_string(&Event::Retry)?],
+    )?;
+    drop(db);
+    let store = MachineStore::open(&path)?;
+    let p = store.projections().dialog(id)?;
+    assert_eq!(p.pending().count(), 1);
+    // Never dispatch the fixture's queued input to the real provider.
+    store.commit(
+        id,
+        Event::ProviderFailed {
+            provider: "local".into(),
+            error: ProviderError::AuthenticationRequired,
+            retry_at: None,
+        }
+        .into(),
+    )?;
+    drop(store);
+    let store = MachineStore::open(&path)?;
+    let mut projections = scheduling::SchedulingState::new(&store);
+    let last_seq = *store.subscribe().borrow();
+    let state = projections.update(scheduling::Input::JournalChanged { last_seq }, |_, _| false)?;
+    assert!(state.dialogs[0].state.provider_paused);
+    assert!(decide::decide(state).is_empty());
+    Ok(())
+}
+
+#[test]
+fn directory_respects_recipients_and_stale_timers_cannot_clear_an_extended_pause() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = MachineStore::open(&dir.path().join("db"))?;
+    let (agents, providers) = registries(&store);
+    providers.add("local", ProviderConfig::OpenAi { account: None })?;
+    agents.add("test", "local", "")?;
+    let id = create(&store)?;
+    let allowed = Recipient::Remote(Uuid::new_v4());
+    let other = Recipient::Remote(Uuid::new_v4());
+    let failure = |deadline| Event::ProviderFailed {
+        provider: "local".into(),
+        error: ProviderError::UsageLimitReached {
+            resets_at: deadline,
+        },
+        retry_at: deadline,
+    };
+    store.commit(id, failure(Some(100)).into())?;
+    store.commit(
+        id,
+        store::Entry {
+            recipients: Recipients::Only(vec![allowed]),
+            ..failure(None).into()
+        },
+    )?;
+    store.commit(id, failure(Some(50)).into())?;
+    let changes = store.subscribe();
+    store.resume_if_due("local".into(), 100)?;
+    assert!(!changes.has_changed()?);
+    let directory = |recipient| -> Result<_> {
+        let mut pauses = ProviderAvailability::default();
+        for (_, event) in store.projections().directory_entries(recipient)? {
+            pauses.apply(&event);
+        }
+        Ok(pauses.get("local").map(|(_, deadline)| *deadline))
+    };
+    assert_eq!(directory(allowed)?, Some(None));
+    assert_eq!(directory(other)?, Some(Some(100)));
+    store.append(Uuid::nil(), Event::ResumeProvider("local".into()))?;
+    assert_eq!(directory(allowed)?, None);
+    assert_eq!(directory(other)?, None);
+    assert!(
+        matches!(store.projections().directory_entries(other)?.as_slice(),[(dialog,Event::Created(_))] if *dialog == id)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn scheduling_drains_pages_and_rechecks_writes_during_a_scan() -> Result<()> {
+    use crate::scheduling::{Input, SchedulingState};
+    let dir = tempfile::tempdir()?;
+    let store = MachineStore::open(&dir.path().join("db"))?;
+    let (agents, providers) = registries(&store);
+    providers.add("local", ProviderConfig::OpenAi { account: None })?;
+    agents.add("test", "local", "")?;
+    let mut ids = Vec::new();
+    // All candidate rows become dirty at the same
+    // revision when the provider is resumed.
+    for _ in 0..132 {
+        let id = create(&store)?;
+        send(&store, id, "queued")?;
+        ids.push(id);
+    }
+    store.commit(
+        ids[0],
+        Event::ProviderFailed {
+            provider: "local".into(),
+            error: ProviderError::AuthenticationRequired,
+            retry_at: None,
+        }
+        .into(),
+    )?;
+    let mut p = SchedulingState::new(&store);
+    let mut startup = Vec::new();
+    while p.applied_through().is_none() {
+        let last_seq = timeout(Duration::from_secs(1), p.changed()).await??;
+        let state = p.update(Input::JournalChanged { last_seq }, |_, _| false)?;
+        startup.extend(state.dialogs.iter().map(|d| d.id));
+        assert!(decide::decide(state).is_empty());
+    }
+    assert_eq!(startup, ids);
+    let resume = store.append(Uuid::nil(), Event::ResumeProvider("local".into()))?;
+    let mut visited = Vec::new();
+    let mut after = resume;
+    while p.applied_through() != Some(after) {
+        let last_seq = timeout(Duration::from_secs(1), p.changed()).await??;
+        let state = p.update(Input::JournalChanged { last_seq }, |_, _| false)?;
+        if visited.is_empty() {
+            let id = state.dialogs[0].id;
+            after = store.append(id, Event::Message(Uuid::new_v4(), "late".into()))?;
+        }
+        visited.extend(state.dialogs.iter().map(|d| d.id));
+    }
+    assert_eq!(visited.len(), ids.len() + 1);
+    assert_eq!(visited.first(), visited.last());
+    visited.sort();
+    visited.dedup();
+    ids.sort();
+    assert_eq!(visited, ids);
+    Ok(())
 }

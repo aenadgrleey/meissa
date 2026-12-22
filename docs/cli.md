@@ -19,7 +19,7 @@ The [CLI guide](../cli/README.md) covers the build, provider setup and terminal 
 
 Decision, 2026-12-22. All local clients use one default endpoint. Each running client is a separate [node](../core/README.md#node-lifetime-and-identity), including each TUI window. No registration or selection is required.
 
-1. Start `meissa --machine` explicitly. The process opens one SQLite store, starts a [socket host](../cli/src/host.rs) and runs the orchestrator against that store. Machine claims dispatch and rebuilds the [scheduling projections](dialog-scheduling.md). The host listens on `~/.meissa/default.sock` for local clients.
+1. Start `meissa --machine` explicitly. The process opens one SQLite store, starts a [socket host](../cli/src/host.rs) and runs the orchestrator against that store. The store brings the [scheduling projections](dialog-scheduling.md) up to date before Machine claims dispatch. The host listens on `~/.meissa/default.sock` for local clients.
 2. Each `meissa --tui`, `meissa --oneshot` and `meissa --keep-alive` connects to that endpoint. Each gets an independent client and subscriptions. All modes use the same local data. A one-shot invocation submits one request and exits after its outcome.
 3. If the endpoint is absent or unreachable, exit nonzero. Write the diagnostic to stderr and leave stdout available for protocol output.
 
@@ -35,7 +35,7 @@ There is no automatic startup, endpoint discovery, fallback database, connection
 ```mermaid
 flowchart LR
     subgraph host["meissa --machine"]
-        machine["Machine node"] <--> core["DialogStore"]
+        machine["Machine node"] <--> core["MachineStore"]
         core <--> db[("Local SQLite")]
         socket["default.sock"] <--> core
     end

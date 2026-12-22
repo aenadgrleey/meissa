@@ -30,7 +30,7 @@ This sketch describes the boundary. The type names and encoding can change. Mach
 
 A snapshot can skip intermediate values. Command processing needs every eligible durable record. Use a paged journal reader with an independent position for that path. Keep ephemeral output such as `AnswerDelta` separate from both. Filter reads, subscriptions and writes at the boundary. A shared interface does not give a Remote access to provider credentials, checkpoints or private summaries.
 
-The [CLI host](../docs/cli.md#local-startup) uses DialogStore directly. The terminal and both programmatic modes use MeissaClient. Each socket has an independent journal position and live subscription.
+The [CLI host](../docs/cli.md#local-startup) uses MachineStore directly. The terminal and both programmatic modes use MeissaClient. Each socket has an independent journal position and live subscription.
 
 ## Shared delivery, client-owned state
 
@@ -54,6 +54,6 @@ Start with the local journal reader. The Machine orchestrator and CLI host alrea
 
 The shared API can deliver records to several consumers without removing a record when one consumer reads it. Each consumer decides which records require follow-up. Machine's pending messages, switches and cancellation IDs are specific to its [scheduling rules](../docs/dialog-scheduling.md).
 
-Use the current `DialogStore` as the first backing implementation. Preserve the atomic write of a result, private data and cancellation feedback. Keep migrations and provider-specific writes in place during extraction. Only Machine needs the dispatch lock and task handles. Test two independent readers, a coalesced wake, a write during paging and restart from a committed position. A future sync adapter must distinguish imported history from commands eligible for execution.
+Use the current `MachineStore` as the first backing implementation. Preserve the atomic write of a result, private data and cancellation feedback. Keep migrations and provider-specific writes in place during extraction. Only Machine needs the dispatch lock and task handles. Test two independent readers, a coalesced wake, a write during paging and restart from a committed position. A future sync adapter must distinguish imported history from commands eligible for execution.
 
 The first extraction requires no shared projection schema, client framework or runtime for user code. The choice of language bindings and sync transport remains open.

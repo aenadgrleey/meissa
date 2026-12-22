@@ -1,4 +1,4 @@
-use crate::store::DialogStore;
+use crate::store::MachineStore;
 use anyhow::{Context, Result, ensure};
 use dialog_segment::Provider;
 use rusqlite::params;
@@ -44,11 +44,11 @@ type Instances = HashMap<String, Arc<dyn Provider>>;
 
 #[derive(Clone)]
 pub struct ProviderRegistry {
-    store: DialogStore,
+    store: MachineStore,
     instances: Arc<Mutex<Instances>>,
 }
 #[derive(Clone)]
-pub struct AgentRegistry(DialogStore);
+pub struct AgentRegistry(MachineStore);
 pub struct Agent {
     pub provider: String,
     pub instructions: String,
@@ -65,7 +65,7 @@ fn valid(id: &str) -> Result<()> {
     Ok(())
 }
 impl ProviderRegistry {
-    pub fn open(store: DialogStore) -> Self {
+    pub fn open(store: MachineStore) -> Self {
         Self {
             store,
             instances: Default::default(),
@@ -140,7 +140,7 @@ impl AgentRegistry {
         Ok(event_id)
     }
 
-    pub fn open(store: DialogStore) -> Self {
+    pub fn open(store: MachineStore) -> Self {
         Self(store)
     }
     pub fn add(&self, id: &str, provider: &str, instructions: &str) -> Result<()> {
