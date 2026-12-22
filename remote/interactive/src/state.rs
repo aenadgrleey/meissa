@@ -1,8 +1,10 @@
 use super::Reply;
 use dialog_events::{DialogEvent as Event, DialogId, Envelope, EventId};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 pub enum Change {
+    Selected(DialogId),
+    Directory(super::Directory),
     Reply(Reply),
     Event(Envelope),
     Answer {
@@ -21,6 +23,7 @@ struct Answer {
 #[derive(Default)]
 pub struct State {
     pub selected: Option<DialogId>,
+    pub(super) dialogs: HashSet<DialogId>,
     answers: HashMap<DialogId, Answer>,
 }
 
@@ -53,11 +56,23 @@ impl State {
             });
         }
         match &change {
-            Change::Reply(Reply::Selected(id)) => self.selected = Some(*id),
+            Change::Directory(list) | Change::Reply(Reply::Directory(list)) => {
+                self.dialogs = list.dialogs.iter().map(|(id, _)| *id).collect();
+            }
+            Change::Reply(Reply::Selected(id)) => {
+                // Creation returns the new ID before the directory update arrives.
+                self.dialogs.insert(*id);
+                self.selected = Some(*id);
+            }
+            Change::Selected(id) => self.selected = Some(*id),
             Change::Reply(Reply::Submitted) => return None,
             Change::Event(envelope) => {
                 let id = envelope.dialog;
                 match &envelope.event {
+                    Event::Created(_) => {
+                        self.dialogs.insert(id);
+                        return None;
+                    }
                     Event::AnswerStarted { .. } => {
                         self.answers.insert(
                             id,
@@ -141,7 +156,7 @@ pub fn history(events: impl IntoIterator<Item = Event>) -> Vec<Event> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Effect, Intent};
+    use crate::{Effect, Intent, Interaction};
     use dialog_events::Segment;
     use uuid::Uuid;
 
@@ -168,9 +183,13 @@ mod tests {
             .decide(Intent::SwitchAgent("reviewer".into()))
             .unwrap();
         state.reduce(Change::Reply(Reply::Selected(second)));
-        assert!(matches!(effect,Effect::SwitchAgent(id, name) if id==first && name=="reviewer"));
+        assert!(
+            matches!(effect, Effect::Machine(Interaction::SwitchAgent(id, name)) if id==first && name=="reviewer")
+        );
         state.reduce(Change::Error("Unknown dialog".into()));
-        assert!(matches!(state.decide(Intent::Cancel).unwrap(),Effect::Cancel(id) if id==second));
+        assert!(
+            matches!(state.decide(Intent::Cancel).unwrap(), Effect::Machine(Interaction::Cancel(id)) if id==second)
+        );
     }
 
     #[test]

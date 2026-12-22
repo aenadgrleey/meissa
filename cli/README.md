@@ -1,8 +1,10 @@
 # Meissa CLI
 
-Build from the repository root with `cargo build --locked -p meissa`. Start `target/debug/meissa --machine` in one terminal. Open `target/debug/meissa` in another. See [modes and JSON Lines](../docs/cli.md) for automation.
+Build from the repository root with `cargo build --locked -p meissa`. Start `target/debug/meissa machine serve` in one terminal. Open `target/debug/meissa` in another. See [modes and JSON Lines](../docs/cli.md) for automation.
 
-Machine opens `~/.meissa/machine.db` and listens on `~/.meissa/default.sock`. It does not import experimental databases automatically. Launch it in a trusted working directory. Opening an existing database can resume pending requests and launch configured executables. Dialogs, summaries, imported context and instructions are plaintext. Live sends and summarization consume provider usage.
+Use `meissa --local` to embed Machine in the terminal, or add `--oneshot` or `--keep-alive` after `--local`. This uses the [SDK](../machine/sdk/README.md) in process and takes the same database lock as the socket host. Only one owner can run at a time.
+
+The socket host opens `~/.meissa/machine.db` and listens on `~/.meissa/default.sock`. It does not import experimental databases automatically. Launch it in a trusted working directory. Opening an existing database can resume pending requests and launch configured executables. Dialogs, summaries, imported context and instructions are plaintext. Live sends and summarization consume provider usage.
 
 ## Development builds
 
@@ -47,11 +49,18 @@ Meissa implements [Codex OAuth](../machine/openai-auth/src/lib.rs) with PKCE and
 
 - `/profile NAME claude [EXECUTABLE [CLAUDE_HOME [ANTHROPIC_PROFILE]]]` sets the same configuration directory and optional Anthropic profile for authentication, inference and transcript recovery. Use trusted executables and single-token paths. Claude Code owns the credentials.
 - `/profile NAME api-key WORK` reads `MEISSA_OPENAI_API_KEY_WORK` from Machine's environment. Only supply the suffix in the command. Signing out disables the profile locally. Remove or rotate the actual key at its source.
-- `/list` shows status, known usage windows, reset times and the last successful check. `/refresh` requests all eligible profiles. `/refresh work` requests one. Checks run asynchronously and the reply shows the current snapshot. Use `/list` again to see the result.
+- `/list` shows status, known usage windows, reset times and the last successful check. `/refresh` requests all eligible profiles. `/refresh work` requests one. Checks run asynchronously and the reply shows the current snapshot. The terminal subscribes to changes and prints updated profiles automatically.
 - `/rename-profile OLD NEW` preserves the ID and credentials. `/sign-out NAME` removes local ChatGPT credentials or calls Claude Code logout. `/delete-profile NAME` removes the profile and its aliases from active use while retaining credentials and dialog history. Sign out first if you also want to remove the login.
-- `/bind AGENT PROFILE` changes the default for future segments and explicitly repairs missing bindings for that agent. Existing valid segments keep their original profile. Reusing a deleted name never repairs bindings automatically.
+- `/set-profile AGENT PROFILE` changes the default for future segments and explicitly repairs missing bindings for that agent. Existing valid segments keep their original profile. Reusing a deleted name never repairs bindings automatically.
 
 Machine checks every five minutes and at each reported reset time, even with no open dialog. Coincident checks share one operation. Failed checks preserve the previous snapshot. ChatGPT profiles use the same workspace for inference and [usage checks](../machine/orchestrator/src/auth/codex.rs). Machine reads `GET https://chatgpt.com/backend-api/wham/usage`. The main `rate_limit.allowed` flag controls sending. Percentages and additional feature windows are for display. API keys and Claude auth status do not supply usage windows here.
+
+## Agent defaults and active segments
+
+- `/model writer MODEL` and `/instructions writer TEXT` change the defaults for future segments. Use `default` for provider model selection or omit the instruction text to clear it.
+- Select a dialog before using `/use-profile work`, `/segment-model MODEL` or `/segment-instructions TEXT`. These commands affect only its active segment. An active request or runnable queue must finish first. A stopped queue stays stopped until `/retry`.
+- Changing the segment starts a fresh provider session on the next send. The selected provider receives prior user messages, answers, any summary and the current instructions. This can share history across accounts. No native response ID or Claude transcript crosses that boundary. Check model compatibility when changing providers.
+- `/list` shows agent defaults and the active settings for each dialog. [Control requests](../docs/cli.md#control-requests) expose the same operations to JSON Lines clients.
 
 ## Sending messages
 
@@ -60,7 +69,7 @@ Machine checks every five minutes and at each reported reset time, even with no 
 
 ## How the CLI talks to Machine
 
-The [host](src/host.rs) starts one [MachineOrchestrator](../machine/orchestrator/src/orchestrator.rs). Each terminal starts its own [interactive app](../remote/README.md). [PlainTerminal](src/terminal.rs) translates lines into intents and renders the resulting changes. A [socket session](src/session.rs) handles requests and observes the shared `MachineStore`. Each client has an independent cursor.
+The [host](src/host.rs) starts one [MachineOrchestrator](../machine/orchestrator/src/orchestrator.rs). Each terminal starts its own [interactive app](../remote/README.md). [PlainTerminal](src/terminal.rs) translates lines into intents and renders the resulting changes. An [SDK session](../machine/sdk/src/session.rs) handles requests and observes the shared `MachineStore`. Each client has an independent cursor.
 
 | Input or output | Path |
 | --- | --- |
@@ -69,7 +78,7 @@ The [host](src/host.rs) starts one [MachineOrchestrator](../machine/orchestrator
 | Streaming text | The driver emits `AnswerDelta` on `live()`. The CLI checks its cause against the current answer start before printing. |
 | Final answer and feedback | The executor commits the outcome to SQLite. The CLI follows its own sequence and prints any missing answer suffix or feedback. |
 | `/list` | Read the SQLite projections and apply recipient filters. |
-| `/use` | Check the dialog index. Selection affects input only. |
+| `/use` | Select locally in this window. Refresh the directory once if the ID is missing. |
 | `/history` | Read pages for the selected dialog and print its entire history. Show agent changes when switches take effect. |
 | `/quit` or EOF | Disconnect this client. Ctrl+C in the terminal also disconnects. Use `/cancel` to stop a generation. |
 

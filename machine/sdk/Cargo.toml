@@ -1,0 +1,16 @@
+[package]
+name = "meissa-sdk"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+dialog-orchestrator = { path = "../orchestrator" }
+meissa-core = { path = "../../core" }
+tokio = { version = "1", features = ["macros", "net", "rt", "sync"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3"

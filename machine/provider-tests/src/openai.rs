@@ -24,6 +24,10 @@ pub struct Server {
 
 impl Server {
     pub async fn start() -> Self {
+        Self::with_model("fake").await
+    }
+
+    pub async fn with_model(model: &'static str) -> Self {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let requests = Requests::default();
@@ -33,7 +37,7 @@ impl Server {
             loop {
                 tokio::select! {
                     Ok((tcp,_))=listener.accept()=>{
-                        peers.spawn(serve(tcp,log.clone()));
+                        peers.spawn(serve(tcp,log.clone(),model));
                     }
                     Some(result)=peers.join_next()=>{result.unwrap();}
                 }
@@ -61,7 +65,7 @@ fn frame(body: Value) -> Message {
     Message::text(body.to_string())
 }
 
-async fn serve(tcp: TcpStream, log: Requests) {
+async fn serve(tcp: TcpStream, log: Requests, model: &str) {
     let mut ws = accept_hdr_async(tcp, |req: &Request, res: Response| {
         assert_eq!(req.uri().path(), "/v1/responses");
         assert_eq!(req.headers()["authorization"], "Bearer fixture");
@@ -75,7 +79,7 @@ async fn serve(tcp: TcpStream, log: Requests) {
         let body: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(body["type"], "response.create");
         assert_eq!(body["store"], false);
-        assert_eq!(body["model"], "fake");
+        assert_eq!(body["model"], model);
         for key in ["stream", "stream_id"] {
             assert!(body.get(key).is_none());
         }

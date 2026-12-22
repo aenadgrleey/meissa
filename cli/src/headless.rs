@@ -1,7 +1,9 @@
 //! JSON Lines on stdin/stdout. Requests share one socket and an ordered event feed.
 use anyhow::{Context, Result, bail, ensure};
-use dialog_orchestrator::{Envelope, Event};
-use meissa_core::{ExecPrompt, MeissaClient, Reply, Request, Turn, Update};
+use meissa_sdk::machine::{
+    Access, Client as MachineClient, ExecPrompt, Interaction, Projection, Turn, Update,
+};
+use meissa_sdk::machine::{Envelope, Event};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -38,6 +40,54 @@ struct Input {
     cancel: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Control {
+    id: Option<String>,
+    request: Interaction,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Call {
+    id: Option<String>,
+    call: String,
+    #[serde(default)]
+    args: serde_json::Map<String, Value>,
+}
+
+async fn control(
+    client: &mut MachineClient,
+    pending: &HashMap<String, Pending>,
+    id: &str,
+    raw: Value,
+    once: bool,
+) -> Result<()> {
+    let input: Control = if raw.get("call").is_some() {
+        let call: Call = serde_json::from_value(raw)?;
+        Control {
+            id: call.id,
+            request: Interaction::from_call(&call.call, call.args)?,
+        }
+    } else {
+        serde_json::from_value(raw)?
+    };
+    ensure!(
+        input.id.as_ref().is_none_or(|s| !s.trim().is_empty()),
+        "Empty request ID"
+    );
+    ensure!(!pending.contains_key(id), "Request ID already in flight");
+    match input.request.access() {
+        Access::ExecApproval => {
+            bail!("Use the one-shot exec approval flow")
+        }
+        Access::Streaming if once => bail!("Watching requires --keep-alive"),
+        Access::Control | Access::Streaming => {}
+    }
+    let reply = client.dispatch(input.request).await?;
+    emit(json!({"type":"result","id":id,"reply":reply}))
+}
+
 struct Pending {
     dialog: Uuid,
     message: Uuid,
@@ -53,7 +103,7 @@ fn emit(line: Value) -> Result<()> {
 }
 
 async fn submit(
-    client: &mut MeissaClient,
+    client: &mut MachineClient,
     pending: &mut HashMap<String, Pending>,
     id: &str,
     input: Input,
@@ -80,9 +130,7 @@ async fn submit(
         );
         let job = pending.get(id).context("No such pending request")?;
         let start = job.start.context("Request has not started")?;
-        client
-            .request(Request::CancelAnswer(job.dialog, start))
-            .await?;
+        client.dialogs().cancel_answer(job.dialog, start).await?;
         return emit(json!({"id":id,"type":"cancelling","dialog":job.dialog}));
     }
     ensure!(!pending.contains_key(id), "Request ID already in flight");
@@ -92,15 +140,11 @@ async fn submit(
         .context("Expected nonempty text")?;
     let dialog = match (input.agent, input.dialog) {
         (Some(agent), None) => {
-            let op = if input.history.is_empty() {
-                Request::NewDialog(agent)
+            if input.history.is_empty() {
+                client.dialogs().create(agent).await?
             } else {
-                Request::WithHistory(agent, input.history)
-            };
-            let Reply::Selected(dialog) = client.request(op).await? else {
-                bail!("Missing dialog")
-            };
-            dialog
+                client.dialogs().with_history(agent, input.history).await?
+            }
         }
         (None, Some(dialog)) => {
             ensure!(
@@ -111,12 +155,9 @@ async fn submit(
         }
         _ => bail!("Specify either agent or dialog"),
     };
-    let op = match input.exec {
-        Some(exec) => Request::SendExec(dialog, text, exec.cwd),
-        None => Request::Send(dialog, text),
-    };
-    let Reply::Queued(message) = client.request(op).await? else {
-        bail!("Missing message receipt")
+    let message = match input.exec {
+        Some(exec) => client.dialogs().send_exec(dialog, text, exec.cwd).await?,
+        None => client.dialogs().send(dialog, text).await?,
     };
     pending.insert(
         id.into(),
@@ -191,7 +232,7 @@ fn observe(pending: &mut HashMap<String, Pending>, envelope: Envelope) -> Result
 }
 
 async fn handle_line(
-    client: &mut MeissaClient,
+    client: &mut MachineClient,
     pending: &mut HashMap<String, Pending>,
     line: &str,
     once: bool,
@@ -203,9 +244,14 @@ async fn handle_line(
         .and_then(|v| v.get("id")?.as_str())
         .map(str::to_owned)
         .unwrap_or_else(|| Uuid::new_v4().to_string());
-    let result = match raw.and_then(serde_json::from_value::<Input>) {
-        Ok(input) => submit(client, pending, &id, input, once).await,
-        Err(err) => Err(err.into()),
+    let result = match raw {
+        Ok(value) if value.get("request").is_some() || value.get("call").is_some() => {
+            control(client, pending, &id, value, once).await
+        }
+        other => match other.and_then(serde_json::from_value::<Input>) {
+            Ok(input) => submit(client, pending, &id, input, once).await,
+            Err(err) => Err(err.into()),
+        },
     };
     if let Err(err) = result {
         emit(json!({"id":id,"type":"error","error":err.to_string()}))?;
@@ -215,7 +261,7 @@ async fn handle_line(
 }
 
 async fn review(
-    client: &mut MeissaClient,
+    client: &mut MachineClient,
     pending: &HashMap<String, Pending>,
     prompt: ExecPrompt,
     rx: &mut mpsc::Receiver<io::Result<String>>,
@@ -235,12 +281,13 @@ async fn review(
         _ => false,
     };
     client
-        .request(Request::DecideExec(prompt.call_id, approve))
+        .dialogs()
+        .decide_exec(prompt.call_id, approve)
         .await?;
     emit(json!({"id":id,"type":"approval_decision","call_id":prompt.call_id,"approved":approve}))
 }
 
-pub async fn run(mut client: MeissaClient, once: bool) -> Result<()> {
+pub async fn run(mut client: MachineClient, once: bool) -> Result<()> {
     let (tx, mut rx) = mpsc::channel(32);
     std::thread::spawn(move || {
         for line in io::stdin().lock().lines() {
@@ -256,6 +303,7 @@ pub async fn run(mut client: MeissaClient, once: bool) -> Result<()> {
         tokio::select! {
             update = client.next_update() => match update? {
                 Update::Event(event) => failed |= observe(&mut pending,event)?,
+                Update::Directory(list) => emit(json!({"type":"directory","directory":list}))?,
                 Update::Approval(prompt) => review(&mut client,&pending,prompt,&mut rx).await?,
             },
             line = rx.recv(), if !eof => {
@@ -271,4 +319,17 @@ pub async fn run(mut client: MeissaClient, once: bool) -> Result<()> {
     }
     ensure!(!once || !failed, "Request did not complete successfully");
     Ok(())
+}
+
+pub async fn projection(mut client: MachineClient, view: Projection, watch: bool) -> Result<()> {
+    if !watch {
+        return emit(view.get(&mut client).await?);
+    }
+    let mut values = view.watch(&client.observe().await?);
+    loop {
+        tokio::select! {
+            value = values.next() => emit(value?.clone())?,
+            signal = tokio::signal::ctrl_c() => return Ok(signal?),
+        }
+    }
 }

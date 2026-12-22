@@ -3,6 +3,7 @@ use crate::{
     store::{MachineStore, profiles},
 };
 use anyhow::{Context, Result, ensure};
+use dialog_events::{AgentSettings, Setting};
 use dialog_segment::Provider;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
@@ -101,6 +102,8 @@ pub struct AgentRegistry(MachineStore);
 pub struct Agent {
     pub auth_profile_id: String,
     pub instructions: String,
+    pub model: Option<String>,
+    pub(crate) revision: i64,
 }
 
 fn valid(id: &str) -> Result<()> {
@@ -206,6 +209,26 @@ impl ProviderRegistry {
             .collect())
     }
 }
+fn field(db: &rusqlite::Connection, setting: Setting) -> Result<(&'static str, Option<String>)> {
+    Ok(match setting {
+        Setting::Profile(name) => ("profile_id", Some(profiles::resolve(db, &name)?)),
+        Setting::Model(model) => {
+            if let Some(value) = &model {
+                ensure!(
+                    !value.is_empty()
+                        && value.len() <= 256
+                        && !value.starts_with('-')
+                        && value
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"._-:/[]".contains(&b)),
+                    "Invalid model name"
+                );
+            }
+            ("model", model)
+        }
+        Setting::Instructions(text) => ("instructions", Some(text)),
+    })
+}
 impl AgentRegistry {
     /// Explicitly notify selected peer Machines that an agent configuration changed.
     /// No registration details or provider credentials are copied.
@@ -244,12 +267,13 @@ impl AgentRegistry {
         let db = self.0.db();
         let provider = profiles::resolve(&db, provider)?;
         db.execute(
-            "INSERT INTO agents VALUES(?,?,?)",
+            "INSERT INTO agents(id,provider,instructions) VALUES(?,?,?)",
             params![id, provider, instructions],
         )?;
+        self.0.directory_changed();
         Ok(())
     }
-    pub fn bind(&self, agent: &str, name: &str) -> Result<()> {
+    fn set_profile(&self, agent: &str, name: &str) -> Result<()> {
         let mut db = self.0.db();
         let db = db.transaction()?;
         let id = profiles::resolve(&db, name)?;
@@ -263,23 +287,118 @@ impl AgentRegistry {
         // A new default never redirects an existing segment. Explicit rebinding
         // also repairs dangling references left by profile deletion.
         db.execute(
-            "UPDATE segment_bindings SET profile_id=? WHERE agent=? AND NOT EXISTS
+            "UPDATE segment_bindings SET profile_id=?,revision=revision+1 WHERE agent=? AND NOT EXISTS
             (SELECT 1 FROM auth_profiles WHERE id=segment_bindings.profile_id)",
             params![id, agent],
         )?;
         db.commit()?;
+        self.0.directory_changed();
         Ok(())
     }
+
+    pub fn configure(&self, agent: &str, setting: Setting) -> Result<()> {
+        if let Setting::Profile(name) = setting {
+            return self.set_profile(agent, &name);
+        }
+        let db = self.0.db();
+        let (column, value) = field(&db, setting)?;
+        ensure!(
+            db.execute(
+                &format!("UPDATE agents SET {column}=? WHERE id=?"),
+                params![value, agent]
+            )? == 1,
+            "Unknown agent"
+        );
+        self.0.directory_changed();
+        Ok(())
+    }
+
+    pub fn configure_segment(&self, dialog: Uuid, setting: Setting) -> Result<()> {
+        let mut db = self.0.db();
+        let tx = db.transaction()?;
+        let (segment, busy): (String, bool) = tx.query_row(
+            "SELECT json_extract(state,'$.segment.id'),
+             json_extract(state,'$.flight') IS NOT NULL OR (has_work AND NOT json_extract(state,'$.blocked'))
+             FROM dialog_states WHERE dialog=?",
+             [dialog.to_string()], |row| Ok((row.get(0)?, row.get(1)?))
+        ).context("Unknown dialog")?;
+        ensure!(
+            !busy,
+            "Wait for the current request to finish before changing segment settings"
+        );
+        let (column, value) = field(&tx, setting)?;
+        ensure!(
+            tx.execute(
+                &format!(
+                    "UPDATE segment_bindings SET {column}=?,revision=revision+1
+            WHERE dialog=? AND segment=? AND {column} IS NOT ?1"
+                ),
+                params![value, dialog.to_string(), segment]
+            )? == 1
+                || tx
+                    .prepare("SELECT 1 FROM segment_bindings WHERE dialog=? AND segment=?")?
+                    .exists([dialog.to_string(), segment])?,
+            "Missing segment binding"
+        );
+        tx.commit()?;
+        self.0.directory_changed();
+        Ok(())
+    }
+
+    pub fn settings(&self) -> Result<std::collections::BTreeMap<String, AgentSettings>> {
+        let db = self.0.db();
+        let mut query = db.prepare("SELECT a.id, json_extract(p.state,'$.name'),a.model,a.instructions FROM agents a LEFT JOIN auth_profiles p ON p.id=a.provider")?;
+        Ok(query
+            .query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    AgentSettings {
+                        profile: r.get(1)?,
+                        model: r.get(2)?,
+                        instructions: r.get(3)?,
+                    },
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn active_segments(&self) -> Result<HashMap<Uuid, (crate::Segment, AgentSettings)>> {
+        let db = self.0.db();
+        let mut query = db.prepare(
+            "SELECT b.dialog,b.segment,b.agent,json_extract(p.state,'$.name'),b.model,b.instructions
+             FROM dialog_states d JOIN segment_bindings b
+             ON b.dialog=d.dialog AND b.segment=json_extract(d.state,'$.segment.id')
+             LEFT JOIN auth_profiles p ON p.id=b.profile_id")?;
+        let mut rows = query.query([])?;
+        let mut result = HashMap::new();
+        while let Some(row) = rows.next()? {
+            let dialog = row.get::<_, String>(0)?.parse()?;
+            let segment = crate::Segment {
+                id: row.get::<_, String>(1)?.parse()?,
+                agent: row.get(2)?,
+            };
+            let settings = AgentSettings {
+                profile: row.get(3)?,
+                model: row.get(4)?,
+                instructions: row.get(5)?,
+            };
+            result.insert(dialog, (segment, settings));
+        }
+        Ok(result)
+    }
+
     pub(crate) fn segment(&self, dialog: Uuid, segment: Uuid) -> Result<Agent> {
         self.0
             .db()
             .query_row(
-                "SELECT profile_id,instructions FROM segment_bindings WHERE dialog=? AND segment=?",
+                "SELECT profile_id,instructions,model,revision FROM segment_bindings WHERE dialog=? AND segment=?",
                 [dialog.to_string(), segment.to_string()],
                 |r| {
                     Ok(Agent {
                         auth_profile_id: r.get(0)?,
                         instructions: r.get(1)?,
+                        model: r.get(2)?,
+                        revision: r.get(3)?,
                     })
                 },
             )
@@ -289,12 +408,14 @@ impl AgentRegistry {
         self.0
             .db()
             .query_row(
-                "SELECT provider,instructions FROM agents WHERE id=?",
+                "SELECT provider,instructions,model,0 FROM agents WHERE id=?",
                 [id],
                 |r| {
                     Ok(Agent {
                         auth_profile_id: r.get(0)?,
                         instructions: r.get(1)?,
+                        model: r.get(2)?,
+                        revision: r.get(3)?,
                     })
                 },
             )

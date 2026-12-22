@@ -26,7 +26,10 @@ async fn start(home: &Path) -> Result<Child> {
 }
 
 async fn start_machine(mut cmd: Command) -> Result<Child> {
-    let mut host = cmd.arg("--machine").stdin(Stdio::null()).spawn()?;
+    let mut host = cmd
+        .args(["machine", "serve"])
+        .stdin(Stdio::null())
+        .spawn()?;
     let mut output = BufReader::new(host.stderr.take().unwrap()).lines();
     let line = timeout(WAIT, output.next_line())
         .await??
@@ -111,7 +114,7 @@ async fn mode_selection_and_host_ownership() -> Result<()> {
     for mode in [None, Some("--tui"), Some("--oneshot"), Some("--keep-alive")] {
         let out = command(home.path()).args(mode).output().await?;
         assert!(!out.status.success() && out.stdout.is_empty());
-        assert!(String::from_utf8(out.stderr)?.contains("Start it with: meissa --machine"));
+        assert!(String::from_utf8(out.stderr)?.contains("Start it with: meissa machine serve"));
     }
     assert!(!home.path().join(".meissa").exists());
     let host = start(home.path()).await?;
@@ -334,16 +337,16 @@ async fn oneshot_only_approves_the_current_call() -> Result<()> {
         let request = json!({"id":"check","dialog":dialog,"text":"test","exec":{"cwd":root}});
         input.write_all(format!("{request}\n").as_bytes()).await?;
         let mut peer = Connection::new(timeout(WAIT, listener.accept()).await??.0)?;
-        peer.write(&Frame::<dialog_orchestrator::Event>::Ready { has_agents: true })
+        peer.write(&Frame::<meissa_sdk::Event>::Ready { has_agents: true })
             .await?;
         assert!(
             matches!(peer.read::<Request>().await?, Some(Request::SendExec(id,_,cwd)) if id==dialog && cwd==root)
         );
-        peer.write(&Frame::<dialog_orchestrator::Event>::Result(Ok(
-            Reply::Queued(Uuid::new_v4()),
-        )))
+        peer.write(&Frame::<meissa_sdk::Event>::Result(Ok(Reply::Queued(
+            Uuid::new_v4(),
+        ))))
         .await?;
-        peer.write(&Frame::<dialog_orchestrator::Event>::Approval(ExecPrompt {
+        peer.write(&Frame::<meissa_sdk::Event>::Approval(ExecPrompt {
             call_id,
             cwd: root.clone(),
             argv: vec!["/usr/bin/uuidgen".into()],
@@ -390,7 +393,7 @@ echo '{"loggedIn":true,"email":"team@example.test","subscriptionType":"test"}'
     std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700))?;
     let host = start(home).await?;
     let input = format!(
-        "/profile personal openai\n/profile work openai\n/profile review claude {} {}/team team\n/agent writer work\n/rename-profile work business\n/refresh review\n",
+        "/profile personal openai\n/profile work openai\n/profile review claude {} {}/team team\n/agent writer personal\n/set-profile writer work\n/rename-profile work business\n/refresh review\n",
         launcher.display(),
         home.display()
     );
@@ -472,4 +475,201 @@ async fn signing_out_survives_restart_and_keeps_the_other_profile_bound() -> Res
             .any(|part| part == b"synthetic-")
     );
     Ok(())
+}
+
+#[tokio::test]
+async fn control_requests_work_in_process_and_via_a_persistent_socket() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path();
+    let mut embedded = command(home)
+        .args(["machine", "--local", "--keep-alive"])
+        .spawn()?;
+    let requests = [
+        json!({"id":"reg","request":{"Register":{"Codex":{"name":"personal"}}}}),
+        json!({"id":"agent","request":{"Register":{"Agent":{"name":"writer","provider":"personal","instructions":"before"}}}}),
+        json!({"id":"new","request":{"NewDialog":"writer"}}),
+        json!({"id":"edit","request":{"ConfigureAgent":["writer",{"Model":"future-model"}]}}),
+        json!({"id":"invalid","request":{"AnswerStarted":{}}}),
+        json!({"id":"bad","request":"List","text":"not a send"}),
+        json!({"id":"list","request":"List"}),
+    ];
+    let mut input = embedded.stdin.take().unwrap();
+    for request in requests {
+        input.write_all(format!("{request}\n").as_bytes()).await?;
+    }
+    drop(input);
+    let output = timeout(WAIT, embedded.wait_with_output()).await??;
+    assert!(output.status.success());
+    let result = lines(&String::from_utf8(output.stdout)?);
+    assert_eq!(result.len(), 7);
+    assert_eq!(result[4]["type"], "error");
+    assert_eq!(result[5]["type"], "error");
+    let id = result[2]["reply"]["Selected"]
+        .as_str()
+        .context("Missing dialog")?;
+    let snapshot = &result[6]["reply"]["Directory"];
+    assert_eq!(
+        snapshot["agent_settings"]["writer"]["model"],
+        "future-model"
+    );
+    assert!(snapshot["segment_settings"][id]["model"].is_null());
+    assert!(!home.join(".meissa/default.sock").exists());
+
+    let host = start(home).await?;
+    let listed = lines(&run(home, "--oneshot", "{\"request\":\"List\"}\n").await?);
+    assert_eq!(&listed[0]["reply"]["Directory"], snapshot);
+    let mut watch = command(home).arg("--keep-alive").spawn()?;
+    watch
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"{\"id\":\"watch\",\"request\":{\"WatchDirectory\":true}}\n")
+        .await?;
+    let mut reader = BufReader::new(watch.stdout.take().unwrap()).lines();
+    let ack: Value = serde_json::from_str(&timeout(WAIT, reader.next_line()).await??.unwrap())?;
+    assert_eq!(ack["reply"], "Submitted");
+    let commands = format!(
+        "/profile work codex\n/use {id}\n/use-profile work\n/segment-model next\n/segment-instructions after\n/instructions writer later\n/list\n"
+    );
+    let tui = run(home, "--tui", &commands).await?;
+    assert!(tui.contains("profile work model next instructions \"after\""));
+    timeout(WAIT, async {
+        while let Some(line) = reader.next_line().await? {
+            let event: Value = serde_json::from_str(&line)?;
+            ensure!(
+                event["type"] == "directory",
+                "unexpected subscription event"
+            );
+            let d = &event["directory"];
+            if d["agent_settings"]["writer"]["instructions"] == "later" {
+                assert_eq!(d["segment_settings"][id]["profile"], "work");
+                assert_eq!(d["segment_settings"][id]["instructions"], "after");
+                assert_eq!(d["agent_settings"]["writer"]["profile"], "personal");
+                return Ok(());
+            }
+        }
+        anyhow::bail!("Missing directory update")
+    })
+    .await??;
+    drop(watch.stdin.take());
+    assert!(timeout(WAIT, watch.wait()).await??.success());
+    stop(host).await
+}
+
+#[tokio::test]
+async fn describe_group_matches_the_full_catalog_without_a_machine() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let describe = |group: &str| {
+        let mut cmd = command(temp.path());
+        cmd.env_remove("HOME").args(["describe", group]);
+        cmd
+    };
+    let catalog = meissa_sdk::describe();
+    let mut groups = std::collections::BTreeMap::<_, Vec<_>>::new();
+    for operation in catalog["operations"].as_array().unwrap() {
+        let name = operation["method"].as_str().unwrap();
+        let (group, _) = name.split_once('.').unwrap();
+        groups.entry(group).or_default().push(operation);
+    }
+    assert!(groups.contains_key("agents") && groups.contains_key("segments"));
+    for (group, operations) in &groups {
+        let scoped = command(temp.path())
+            .env_remove("HOME")
+            .args(["machine", group, "describe"])
+            .output()
+            .await?;
+        for output in [scoped, describe(group).output().await?] {
+            assert!(output.status.success(), "{group}");
+            let result: Value = serde_json::from_slice(&output.stdout)?;
+            assert_eq!(result, json!({"operations": operations}), "{group}");
+        }
+    }
+    let unknown = describe("agent").output().await?;
+    assert!(!unknown.status.success());
+    assert!(unknown.stdout.is_empty());
+    let error = String::from_utf8(unknown.stderr)?;
+    assert!(error.contains("Unknown SDK group"));
+    for group in groups.keys() {
+        assert!(error.contains(group));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn named_sdk_calls_and_projection_streams_share_the_public_contract() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let home = temp.path();
+    let output = command(home)
+        .arg("describe")
+        .env_remove("HOME")
+        .output()
+        .await?;
+    assert!(output.status.success());
+    let spec: Value = serde_json::from_slice(&output.stdout)?;
+    let methods = spec["operations"].as_array().unwrap();
+    for method in methods {
+        assert!(
+            method["description"]
+                .as_str()
+                .is_some_and(|s| !s.trim().is_empty()),
+            "Missing event documentation for {}",
+            method["method"]
+        );
+    }
+    assert!(methods.iter().all(|m| m["method"] != "agents.bind"));
+    let set_profile = methods
+        .iter()
+        .find(|m| m["method"] == "agents.set_profile")
+        .unwrap();
+    assert_eq!(
+        set_profile["args"]["properties"]["profile"]["type"],
+        "string"
+    );
+    assert_eq!(set_profile["reply"], "Directory");
+    assert!(spec["projections"]["agents"].is_object());
+    assert!(!home.join(".meissa").exists());
+
+    let host = start(home).await?;
+    let mut child = command(home).args(["machine", "watch", "agents"]).spawn()?;
+    let mut stream = BufReader::new(child.stdout.take().unwrap()).lines();
+    assert_eq!(
+        timeout(WAIT, stream.next_line()).await??.as_deref(),
+        Some("{}")
+    );
+    let requests = [
+        json!({"call":"auth_profiles.add_codex","args":{"name":"local"}}),
+        json!({"call":"agents.add","args":{"name":"writer","provider":"local","instructions":"test"}}),
+        json!({"call":"agents.set_profile","args":{"agent":"writer","profile":"local","extra":true}}),
+        json!({"call":"dialogs.decide_exec","args":{"call":uuid::Uuid::nil(),"allow":true}}),
+        json!({"call":"directory.get","request":"List"}),
+        json!({"call":"AnswerStarted"}),
+        json!({"call":"agents.bind","args":{"agent":"writer","profile":"local"}}),
+        json!({"request":{"Profile":{"Bind":["writer","local"]}}}),
+        json!({"call":"agents.set_profile","args":{"agent":"writer","profile":"local"}}),
+        json!({"call":"directory.get"}),
+    ];
+    let input = requests
+        .iter()
+        .map(|v| format!("{v}\n"))
+        .collect::<String>();
+    let results = lines(&run(home, "--keep-alive", &input).await?);
+    assert_eq!(results.len(), requests.len());
+    assert_eq!(results[1]["reply"]["AgentAdded"], "writer");
+    for result in &results[2..8] {
+        assert_eq!(result["type"], "error");
+    }
+    assert!(results[3]["error"].as_str().unwrap().contains("approval"));
+    let agents = &results[8]["reply"]["Directory"]["agent_settings"];
+    assert_eq!(agents["writer"]["profile"], "local");
+    assert_eq!(agents, &results[9]["reply"]["Directory"]["agent_settings"]);
+    let update: Value = serde_json::from_str(&timeout(WAIT, stream.next_line()).await??.unwrap())?;
+    assert_eq!(&update, agents);
+    let snapshot = command(home)
+        .args(["machine", "get", "agents"])
+        .output()
+        .await?;
+    assert!(snapshot.status.success());
+    assert_eq!(serde_json::from_slice::<Value>(&snapshot.stdout)?, update);
+    child.kill().await?;
+    stop(host).await
 }

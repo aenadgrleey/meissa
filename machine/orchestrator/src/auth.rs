@@ -320,7 +320,10 @@ impl AuthJobs {
                         AuthAction::SignOut => AuthError::SignOutFailed,
                     },
                 });
-                store.complete_auth(fact, revision)
+                let result = store.complete_auth(fact, revision);
+                drop(_reservation);
+                store.directory_changed();
+                result
             });
         }
         Ok(())

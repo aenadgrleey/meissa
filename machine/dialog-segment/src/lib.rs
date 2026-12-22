@@ -99,6 +99,7 @@ pub struct Checkpoint<'a> {
 
 #[derive(Default)]
 pub struct SegmentContext<'a> {
+    pub model: Option<&'a str>,
     pub instructions: &'a str,
     pub summary: Option<&'a str>,
     pub history: &'a [(Vec<String>, String)],

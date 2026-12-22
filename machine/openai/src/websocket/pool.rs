@@ -227,6 +227,8 @@ impl dialog_segment::Provider for Provider {
             .checkout(request.segment_id, saved, request.context.history)
             .await
             .map_err(|_| ProviderError::Unavailable)?;
+        lease.segment.as_mut().unwrap().model =
+            request.context.model.unwrap_or(&self.model).to_owned();
         let after = if lease.resumed() {
             saved.map(|(_, cursor)| cursor.clone())
         } else {

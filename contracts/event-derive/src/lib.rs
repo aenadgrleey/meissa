@@ -1,3 +1,4 @@
+mod interaction;
 use proc_macro::TokenStream;
 use quote::quote;
 use syn::{
@@ -5,7 +6,23 @@ use syn::{
     punctuated::Punctuated,
 };
 
-#[proc_macro_derive(Event, attributes(kind, scope, retention))]
+#[proc_macro_derive(
+    Event,
+    attributes(
+        kind,
+        scope,
+        retention,
+        interaction,
+        service,
+        method,
+        reply,
+        default_reply,
+        access,
+        input,
+        wire,
+        export_interactions
+    )
+)]
 pub fn event(tokens: TokenStream) -> TokenStream {
     let input = parse_macro_input!(tokens as DeriveInput);
     expand(input).unwrap_or_else(|e| e.into_compile_error().into())
@@ -31,9 +48,12 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
     };
     let name = input.ident;
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
+    let mut exports = interaction::Exports::new(&input.attrs)?;
     let mut arms = Vec::new();
     for variant in data.variants {
         let kind: Ident = attribute(&variant, "kind")?.parse_args()?;
+        let retention: Ident = attribute(&variant, "retention")?.parse_args()?;
+        exports.add(&name, &variant, &kind, &retention)?;
         let kind = match kind.to_string().as_str() {
             "command" => quote!(Command),
             "fact" => quote!(Fact),
@@ -45,7 +65,6 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                 ));
             }
         };
-        let retention: Ident = attribute(&variant, "retention")?.parse_args()?;
         let retention = match retention.to_string().as_str() {
             "durable" => quote!(Durable),
             "ephemeral" => quote!(Ephemeral),
@@ -90,7 +109,9 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
             )
         });
     }
+    let exports = exports.finish();
     Ok(quote! {
+        #exports
         impl #impl_generics #name #ty_generics #where_clause {
             const fn event_attributes(&self) -> (::dialog_events::Kind, &'static [::dialog_events::Scope], ::dialog_events::Retention) {
                 match self { #(#arms,)* }

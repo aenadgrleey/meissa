@@ -1,20 +1,23 @@
 //! Local operations shared by terminal and programmatic clients.
-use dialog_events::{DialogEvent, DialogId, ProviderErrorKind, Segment};
+pub use dialog_events::{AgentSettings, SessionEvent, Setting, Turn};
+use dialog_events::{DialogId, ProviderErrorKind, Segment};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 use uuid::Uuid;
+pub mod api;
+mod projection;
 mod socket;
-pub use socket::{Connection, Frame, MeissaClient, Update};
+/// Compatibility name for clients using the original socket vocabulary.
+pub use api::Interaction as Request;
+pub use api::{Access, Interaction, MachineInput, Reply, describe, describe_group};
+pub use projection::{Observer, Projection, Subscription};
+pub use socket::{Connection, Frame, MeissaClient, ServerConnection, Update, local_pair};
 
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Turn {
-    pub user: String,
-    pub assistant: String,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum Registration {
+    Codex {
+        name: String,
+    },
     Claude {
         name: String,
         binary: PathBuf,
@@ -37,37 +40,16 @@ pub enum Registration {
     },
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum ProfileCommand {
     Refresh(Option<String>),
     SignIn(String),
     SignOut(String),
     Rename(String, String),
     Delete(String),
-    Bind(String, String),
 }
 
-/// Each dialog action has a fixed target before any I/O starts.
-#[derive(Debug, Serialize, Deserialize)]
-pub enum Request {
-    Register(Registration),
-    Profile(ProfileCommand),
-    List,
-    NewDialog(String),
-    WithHistory(String, Vec<Turn>),
-    SelectDialog(DialogId),
-    History(DialogId),
-    Send(DialogId, String),
-    SendExec(DialogId, String, PathBuf),
-    DecideExec(Uuid, bool),
-    SwitchAgent(DialogId, String),
-    Cancel(DialogId),
-    CancelAnswer(DialogId, Uuid),
-    Retry(DialogId),
-    ResumeProvider(String),
-}
-
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ProviderInfo {
     pub name: String,
     pub openai: bool,
@@ -77,23 +59,13 @@ pub struct ProviderInfo {
     pub paused: Option<(ProviderErrorKind, Option<i64>)>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Directory {
     pub providers: Vec<ProviderInfo>,
     pub agents: Vec<(String, String)>,
+    pub agent_settings: BTreeMap<String, AgentSettings>,
+    pub segment_settings: BTreeMap<DialogId, AgentSettings>,
     pub dialogs: Vec<(DialogId, Segment)>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub enum Reply {
-    Selected(DialogId),
-    ProviderAdded(String),
-    AgentAdded(String),
-    Directory(Directory),
-    History(Vec<DialogEvent>),
-    Queued(Uuid),
-    SwitchQueued,
-    Submitted,
 }
 
 #[derive(Serialize, Deserialize)]

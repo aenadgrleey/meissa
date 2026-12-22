@@ -74,9 +74,9 @@ impl MachineStore {
             );
         }
         if !states(&tx)?.is_empty() {
-            tx.execute("INSERT OR IGNORE INTO segment_bindings
+            tx.execute("INSERT OR IGNORE INTO segment_bindings(dialog,segment,agent,profile_id,instructions,model)
                 SELECT e.dialog,coalesce(json_extract(e.payload,'$.Created.id'),json_extract(e.payload,'$.Switch.id')),
-                a.id,a.provider,a.instructions FROM events e JOIN agents a
+                a.id,a.provider,a.instructions,a.model FROM events e JOIN agents a
                 ON a.id=coalesce(json_extract(e.payload,'$.Created.agent'),json_extract(e.payload,'$.Switch.agent'))",[])?;
         }
         tx.pragma_update(None, "user_version", 1)?;

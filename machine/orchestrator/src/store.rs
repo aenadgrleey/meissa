@@ -29,6 +29,7 @@ pub struct MachineStore {
     journal: EventStore,
     projections: ProjectionStore,
     changes: watch::Sender<i64>,
+    directory: watch::Sender<()>,
     owner: Arc<tokio::sync::Mutex<()>>,
     live: broadcast::Sender<Envelope>,
 }
@@ -57,6 +58,7 @@ impl MachineStore {
             journal,
             projections,
             changes: watch::channel(last).0,
+            directory: watch::channel(()).0,
             exec: Default::default(),
             owner: Default::default(),
             live: broadcast::channel(512).0,
@@ -83,6 +85,12 @@ impl MachineStore {
     }
     pub(crate) fn db(&self) -> MutexGuard<'_, Connection> {
         self.journal.db()
+    }
+    pub fn directory_changes(&self) -> watch::Receiver<()> {
+        self.directory.subscribe()
+    }
+    pub(crate) fn directory_changed(&self) {
+        self.directory.send_replace(());
     }
     pub fn subscribe(&self) -> watch::Receiver<i64> {
         self.changes.subscribe()
@@ -193,7 +201,7 @@ impl MachineStore {
                 Event::Created(segment) | Event::Switch(segment) => {
                     ensure!(!segment.id.is_nil(), "Missing segment ID");
                     ensure!(
-                        tx.execute("INSERT INTO segment_bindings SELECT ?,?,id,provider,instructions FROM agents WHERE id=?",
+                        tx.execute("INSERT INTO segment_bindings(dialog,segment,agent,profile_id,instructions,model) SELECT ?,?,id,provider,instructions,model FROM agents WHERE id=?",
                             rusqlite::params![dialog.to_string(),segment.id.to_string(),segment.agent])?==1,
                         "Unknown agent"
                     );

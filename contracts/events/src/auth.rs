@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 
 pub type AuthProfileId = String;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 pub enum AuthStatus {
     #[default]
     Unknown,
@@ -12,14 +14,14 @@ pub enum AuthStatus {
     SignInRequired,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Account {
     pub id: String,
     pub email: Option<String>,
     pub display_name: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum LimitSource {
     Provider,
     Rejection,
@@ -27,7 +29,7 @@ pub enum LimitSource {
     Informational,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct UsageLimit {
     pub source: LimitSource,
     pub id: String,
@@ -37,7 +39,7 @@ pub struct UsageLimit {
     pub resets_at: Option<i64>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AuthProfileState {
     pub profile_id: AuthProfileId,
     pub name: String,
@@ -55,14 +57,14 @@ pub struct AuthProfileState {
     pub generation: i64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum AuthError {
     CheckFailed,
     SignInFailed,
     SignOutFailed,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum AuthProfileEvent {
     Created {
         profile_id: AuthProfileId,
@@ -125,4 +127,19 @@ impl AuthProfileEvent {
             | Self::CheckFailed { profile_id, .. } => profile_id,
         }
     }
+}
+
+/// A single edit leaves other fields intact even when two clients edit concurrently.
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub enum Setting {
+    Profile(String),
+    Model(Option<String>),
+    Instructions(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AgentSettings {
+    pub profile: Option<String>,
+    pub model: Option<String>,
+    pub instructions: String,
 }

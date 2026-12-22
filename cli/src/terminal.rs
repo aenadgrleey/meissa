@@ -1,8 +1,8 @@
 //! Temporary line-oriented view. Only this adapter knows about slash commands and stdout.
 use anyhow::{Context, Result, bail};
-use dialog_orchestrator::{Event, ProviderError, pauses_provider};
-use meissa_interactive::ProfileCommand;
 use meissa_interactive::{Change, Directory, Intent, Registration, Reply, State, View};
+use meissa_interactive::{ProfileCommand, Setting};
+use meissa_sdk::machine::{Event, ProviderError, pauses_provider};
 use std::{
     io::{self, BufRead, Write},
     path::PathBuf,
@@ -19,7 +19,12 @@ pub const HELP: &str = "Commands
 /refresh [NAME]               check one or all profiles
 /rename-profile NAME NEW_NAME
 /delete-profile NAME          leave agents unbound
-/bind AGENT PROFILE           explicitly change an agent's profile
+/set-profile AGENT PROFILE    default profile for future segments
+/model AGENT MODEL|default    default model for future segments
+/instructions AGENT [TEXT]    replace or clear default instructions
+/use-profile PROFILE          send this segment's history to that profile on next send
+/segment-model MODEL|default  change the selected segment's model
+/segment-instructions [TEXT]  replace or clear this segment's instructions
 /provider NAME openai [ACCOUNT]   ChatGPT WebSocket, default or named account
 /agent NAME PROFILE [instructions]
 /list                         show providers, agents and dialogs
@@ -43,6 +48,7 @@ pub struct PlainTerminal<W> {
     lines: mpsc::Receiver<io::Result<String>>,
     out: W,
     printing: Option<Uuid>,
+    profiles: Vec<meissa_sdk::machine::ProviderInfo>,
 }
 
 impl PlainTerminal<io::Stdout> {
@@ -67,10 +73,22 @@ impl PlainTerminal<io::Stdout> {
 
 fn parse(line: &str) -> Result<Intent> {
     let args = line.split_whitespace().collect::<Vec<_>>();
+    let model = |name: &str| Setting::Model((name != "default").then(|| name.to_owned()));
     Ok(match args.as_slice() {
-        ["/profile", name, "openai" | "codex"] => Intent::Register(Registration::OpenAi {
+        ["/set-profile", agent, name] => {
+            Intent::ConfigureAgent(agent.to_string(), Setting::Profile(name.to_string()))
+        }
+        ["/model", agent, name] => Intent::ConfigureAgent(agent.to_string(), model(name)),
+        ["/instructions", agent, text @ ..] => {
+            Intent::ConfigureAgent(agent.to_string(), Setting::Instructions(text.join(" ")))
+        }
+        ["/use-profile", name] => Intent::ConfigureSegment(Setting::Profile(name.to_string())),
+        ["/segment-model", name] => Intent::ConfigureSegment(model(name)),
+        ["/segment-instructions", text @ ..] => {
+            Intent::ConfigureSegment(Setting::Instructions(text.join(" ")))
+        }
+        ["/profile", name, "openai" | "codex"] => Intent::Register(Registration::Codex {
             name: name.to_string(),
-            account: Some(Uuid::new_v4().to_string()),
         }),
         ["/profile", name, "api-key", key] => Intent::Register(Registration::OpenAiApiKey {
             name: name.to_string(),
@@ -85,9 +103,6 @@ fn parse(line: &str) -> Result<Intent> {
             Intent::Profile(ProfileCommand::Rename(name.to_string(), new.to_string()))
         }
         ["/delete-profile", name] => Intent::Profile(ProfileCommand::Delete(name.to_string())),
-        ["/bind", agent, name] => {
-            Intent::Profile(ProfileCommand::Bind(agent.to_string(), name.to_string()))
-        }
         ["/provider" | "/profile", name, "claude", rest @ ..] if rest.len() <= 3 => {
             let binary = rest.first().copied().unwrap_or("claude").into();
             let home = rest
@@ -133,6 +148,7 @@ impl<W: Write> PlainTerminal<W> {
             lines,
             out,
             printing: None,
+            profiles: vec![],
         }
     }
 
@@ -143,9 +159,23 @@ impl<W: Write> PlainTerminal<W> {
         Ok(())
     }
 
-    fn directory(&mut self, list: Directory) -> io::Result<()> {
-        for p in list.providers {
-            let state = p.auth;
+    fn directory(&mut self, list: Directory, live: bool) -> io::Result<()> {
+        if live && self.profiles == list.providers {
+            return Ok(());
+        }
+        self.newline()?;
+        if live {
+            for old in &self.profiles {
+                if !list.providers.iter().any(|p| p.name == old.name) {
+                    writeln!(self.out, "Profile {} removed or renamed", old.name)?;
+                }
+            }
+        }
+        for p in &list.providers {
+            if live && self.profiles.contains(p) {
+                continue;
+            }
+            let state = &p.auth;
             let kind = if p.openai { "OpenAI" } else { "Claude Code" };
             let who = state
                 .account
@@ -177,7 +207,7 @@ impl<W: Write> PlainTerminal<W> {
             if !state.limits_available {
                 writeln!(self.out, "  Quota snapshot unavailable")?;
             }
-            for limit in state.limits {
+            for limit in &state.limits {
                 let reset = limit
                     .resets_at
                     .map_or_else(|| "unknown".into(), |t| t.to_string());
@@ -189,15 +219,33 @@ impl<W: Write> PlainTerminal<W> {
                     reset
                 )?;
             }
-            if let Some((error, _)) = p.paused {
+            if let Some((error, _)) = &p.paused {
                 writeln!(self.out, "  Paused {error:?}")?;
             }
         }
+        self.profiles = list.providers;
+        if live {
+            return self.out.flush();
+        }
         for (a, p) in list.agents {
-            writeln!(self.out, "Agent {a} ({p})")?;
+            let settings = &list.agent_settings[&a];
+            writeln!(
+                self.out,
+                "Agent {a} ({p}) model {} instructions {:?}",
+                settings.model.as_deref().unwrap_or("default"),
+                settings.instructions
+            )?;
         }
         for (id, s) in list.dialogs {
-            writeln!(self.out, "Dialog {id} (started with {})", s.agent)?;
+            let settings = &list.segment_settings[&id];
+            writeln!(
+                self.out,
+                "Dialog {id} agent {} profile {} model {} instructions {:?}",
+                s.agent,
+                settings.profile.as_deref().unwrap_or("[missing]"),
+                settings.model.as_deref().unwrap_or("default"),
+                settings.instructions
+            )?;
         }
         Ok(())
     }
@@ -298,6 +346,9 @@ impl<W: Write> PlainTerminal<W> {
 
 impl<W: Write> View for PlainTerminal<W> {
     fn render(&mut self, _state: &State, change: Change) -> Result<()> {
+        if let Change::Directory(list) = change {
+            return Ok(self.directory(list, true)?);
+        }
         if let Change::Event(e) = change {
             return Ok(self.event(e.dialog, e.event)?);
         }
@@ -319,18 +370,19 @@ impl<W: Write> View for PlainTerminal<W> {
         }
         self.newline()?;
         match change {
+            Change::Selected(id) => writeln!(self.out, "Dialog {id}")?,
             Change::Reply(reply) => match reply {
                 Reply::Selected(id) => writeln!(self.out, "Dialog {id}")?,
                 Reply::ProviderAdded(name) => writeln!(self.out, "Provider {name} added")?,
                 Reply::AgentAdded(name) => writeln!(self.out, "Agent {name} added")?,
-                Reply::Directory(list) => self.directory(list)?,
+                Reply::Directory(list) => self.directory(list, false)?,
                 Reply::History(items) => self.history(items)?,
                 Reply::Queued(id) => writeln!(self.out, "Queued {id}")?,
                 Reply::SwitchQueued => writeln!(self.out, "Switch queued")?,
                 Reply::Submitted => {}
             },
             Change::Error(err) => eprintln!("{}", safe(&err)),
-            Change::Event(_) | Change::Answer { .. } => {}
+            Change::Event(_) | Change::Answer { .. } | Change::Directory(_) => {}
         }
         Ok(())
     }

@@ -528,7 +528,10 @@ fn old_provider_registrations_select_the_same_websocket_driver() -> Result<()> {
             "INSERT INTO providers VALUES (?,?)",
             [id, &config.to_string()],
         )?;
-        db.execute("INSERT INTO agents VALUES(?,?,'')", [id, id])?;
+        db.execute(
+            "INSERT INTO agents(id,provider,instructions) VALUES(?,?,'')",
+            [id, id],
+        )?;
     }
     drop(db);
     for _ in 0..2 {
@@ -1413,5 +1416,64 @@ async fn scheduling_drains_pages_and_rechecks_writes_during_a_scan() -> Result<(
     visited.dedup();
     ids.sort();
     assert_eq!(visited, ids);
+    Ok(())
+}
+
+#[tokio::test]
+async fn changing_an_idle_segment_uses_new_settings_and_only_committed_text() -> Result<()> {
+    use dialog_events::Setting;
+    let a = openai::Server::start().await;
+    let b = openai::Server::with_model("other-model").await;
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("db");
+    let dialog = {
+        let store = MachineStore::open(&path)?;
+        let (agents, providers) = registries(&store);
+        providers.add("a", ProviderConfig::Fixture(a.port))?;
+        providers.add("b", ProviderConfig::Fixture(b.port))?;
+        agents.add("test", "a", "private instructions A")?;
+        let dialog = create(&store)?;
+        agents.configure("test", Setting::Model(Some("future".into())))?;
+        agents.configure("test", Setting::Instructions("future agent".into()))?;
+        send(&store, dialog, "one")?;
+        assert!(
+            agents
+                .configure_segment(dialog, Setting::Profile("b".into()))
+                .is_err()
+        );
+        drain(&store).await?;
+        assert_eq!(a.requests().len(), 1);
+        assert!(
+            a.requests()[0]["input"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("private instructions A")
+        );
+        agents.configure_segment(dialog, Setting::Profile("b".into()))?;
+        agents.configure_segment(dialog, Setting::Model(Some("other-model".into())))?;
+        agents.configure_segment(dialog, Setting::Instructions("B".into()))?;
+        dialog
+    };
+    let store = MachineStore::open(&path)?;
+    let agents = AgentRegistry::open(store.clone());
+    let default = agents.get("test")?;
+    assert_eq!(default.auth_profile_id, "a");
+    assert_eq!(default.model.as_deref(), Some("future"));
+    assert_eq!(default.instructions, "future agent");
+    send(&store, dialog, "two")?;
+    drain(&store).await?;
+    assert_eq!(a.requests().len(), 1);
+    let requests = b.requests();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].get("previous_response_id").is_none());
+    assert_eq!(requests[0]["model"], "other-model");
+    assert_eq!(
+        requests[0]["input"],
+        json!([
+            {"role":"user","content":"one"},
+            {"role":"assistant","content":"привет"},
+            {"role":"user","content":"Agent instructions: B\n\nCurrent message: two"}
+        ])
+    );
     Ok(())
 }

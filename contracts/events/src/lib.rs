@@ -32,11 +32,31 @@
 //! #[derive(dialog_events::Event)]
 //! enum Duplicate { #[kind(fact)] #[kind(command)] #[scope(remotes)] #[retention(durable)] Answer }
 //! ```
+//! ```compile_fail
+//! #[derive(dialog_events::Event)]
+//! #[export_interactions(invalid)]
+//! enum Invalid {
+//!     #[kind(fact)] #[scope(owner_machine)] #[retention(durable)]
+//!     #[interaction]
+//!     Answer,
+//! }
+//! ```
+//! ```compile_fail
+//! #[derive(dialog_events::Event)]
+//! #[export_interactions(invalid)]
+//! enum Invalid {
+//!     #[kind(feedback)] #[scope(owner_machine)] #[retention(ephemeral)]
+//!     #[interaction]
+//!     Accepted,
+//! }
+//! ```
 extern crate self as dialog_events;
 mod auth;
+mod session;
 pub use auth::*;
 pub use event_derive::Event;
 use serde::{Deserialize, Serialize};
+pub use session::{SessionEvent, Turn};
 use uuid::Uuid;
 
 pub type EventId = Uuid;
@@ -110,14 +130,14 @@ impl Recipients {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Segment {
     pub id: Uuid,
     pub agent: String,
 }
 
 /// Only the error category and retry timing can leave Machine.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum ProviderErrorKind {
     AuthenticationRequired,
     UsageLimitReached { resets_at: Option<i64> },
@@ -128,17 +148,18 @@ pub enum ProviderErrorKind {
     Other,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum RejectionReason {
     NoActiveGeneration,
     AlreadyCancelling,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum FailureReason {
     CancellationNotConfirmed,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, Event)]
+#[derive(Clone, Debug, Serialize, Deserialize, Event, schemars::JsonSchema)]
+#[export_interactions(dialog_interactions)]
 pub enum DialogEvent {
     #[kind(fact)]
     #[scope(owner_machine)]
@@ -149,29 +170,53 @@ pub enum DialogEvent {
     #[retention(durable)]
     SendStopped,
 
+    /// Create a dialog with the specified agent and return its ID.
     #[kind(command)]
     #[scope(owner_machine, remotes)]
     #[retention(durable)]
+    #[interaction]
+    #[method(create)]
+    #[reply(Selected)]
+    #[input(NewDialog(agent: String) => Uuid::new_v4(), (Segment { id: Uuid::new_v4(), agent }))]
     Created(Segment),
+    /// Queue an agent switch after earlier messages. The next agent may receive a summary of the conversation.
     #[kind(command)]
     #[scope(owner_machine, remotes)]
     #[retention(durable)]
+    #[interaction]
+    #[method(switch_agent)]
+    #[reply(SwitchQueued)]
+    #[input(SwitchAgent(dialog: DialogId, agent: String) => dialog, (Segment { id: Uuid::new_v4(), agent }))]
     Switch(Segment),
+    /// Queue a message in the dialog and return its message ID.
     #[kind(command)]
     #[scope(owner_machine, remotes)]
     #[retention(durable)]
+    #[interaction]
+    #[method(send)]
+    #[reply(Queued)]
+    #[input(Send(dialog: DialogId, text: String) => dialog, (Uuid::new_v4(), text))]
     Message(Uuid, String),
+    /// Request cancellation of the active generation in this dialog.
     #[kind(command)]
     #[scope(owner_machine, remotes)]
     #[retention(durable)]
+    #[interaction]
     Cancel,
+    /// Retry blocked work or check uncertain delivery without resending the pending request.
     #[kind(command)]
     #[scope(owner_machine, remotes)]
     #[retention(durable)]
+    #[interaction]
     Retry,
+    /// Clear the profile's send pause. Stopped dialogs still require an explicit retry.
     #[kind(command)]
     #[scope(owner_machine, remotes)]
     #[retention(durable)]
+    #[interaction]
+    #[service(AuthProfiles)]
+    #[method(resume)]
+    #[input(ResumeProvider(name: String) => Uuid::nil(), (name))]
     ResumeProvider(String),
 
     #[kind(fact)]
@@ -317,6 +362,19 @@ impl From<Publication> for Envelope {
 }
 
 impl Envelope {
+    /// Use the same recipient filter for typed clients and serialized publications.
+    pub fn into_publication(self, to: Recipient) -> Option<Publication> {
+        self.for_publication(to)?;
+        Some(Publication {
+            id: self.id,
+            dialog: self.dialog,
+            owner_machine: self.owner_machine,
+            recipient: to,
+            created_at: self.created_at,
+            caused_by: self.caused_by,
+            event: self.event,
+        })
+    }
     /// The caller must authenticate and authorize the peer independently.
     pub fn for_publication(&self, to: Recipient) -> Option<Publication<&DialogEvent>> {
         if self.event.scope() == [Scope::OwnerMachine]

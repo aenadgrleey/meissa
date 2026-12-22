@@ -1,10 +1,10 @@
-use crate::{ExecPrompt, Reply, Request};
+use crate::{Directory, ExecPrompt, Interaction, Reply};
 use anyhow::{Context, Result, bail, ensure};
 use dialog_events::{DialogEvent, Envelope, Publication};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{collections::VecDeque, io::ErrorKind, path::Path};
-use tokio::net::UnixStream;
+use tokio::{net::UnixStream, sync::mpsc};
 use tokio_util::codec::{Framed, LinesCodec};
 
 const MAX_FRAME: usize = 16 * 1024 * 1024;
@@ -23,11 +23,13 @@ pub enum Frame<T = DialogEvent> {
     Result(Result<Reply, String>),
     Event(Publication<T>),
     Approval(ExecPrompt),
+    Directory(Directory),
 }
 
 pub enum Update {
     Event(Envelope),
     Approval(ExecPrompt),
+    Directory(Directory),
 }
 
 // LinesCodec keeps partial input across cancelled select branches.
@@ -56,59 +58,141 @@ impl Connection {
     }
 }
 
-/// One outstanding operation per socket. Streaming events may precede its reply.
+/// The host side accepts only public requests, never journal facts.
+pub enum ServerConnection {
+    Socket(Connection),
+    Local {
+        requests: mpsc::Receiver<Interaction>,
+        frames: mpsc::Sender<Frame>,
+    },
+}
+
+impl ServerConnection {
+    pub async fn read(&mut self) -> Result<Option<Interaction>> {
+        match self {
+            Self::Socket(socket) => socket.read().await,
+            Self::Local { requests, .. } => Ok(requests.recv().await),
+        }
+    }
+
+    pub async fn write(&mut self, frame: Frame) -> Result<()> {
+        match self {
+            Self::Socket(socket) => socket.write(&frame).await,
+            Self::Local { frames, .. } => frames
+                .send(frame)
+                .await
+                .map_err(|_| anyhow::anyhow!("Client disconnected")),
+        }
+    }
+}
+
+enum Transport {
+    Socket(Connection),
+    Local {
+        requests: mpsc::Sender<Interaction>,
+        frames: mpsc::Receiver<Frame>,
+    },
+}
+
+impl Transport {
+    async fn receive(&mut self) -> Result<Frame> {
+        match self {
+            Self::Socket(socket) => socket.read().await?,
+            Self::Local { frames, .. } => frames.recv().await,
+        }
+        .context("Machine disconnected")
+    }
+    async fn send(&mut self, request: Interaction) -> Result<()> {
+        match self {
+            Self::Socket(socket) => socket.write(&request).await,
+            Self::Local { requests, .. } => requests
+                .send(request)
+                .await
+                .map_err(|_| anyhow::anyhow!("Machine disconnected")),
+        }
+    }
+}
+
+pub fn local_pair() -> (impl Future<Output = Result<MeissaClient>>, ServerConnection) {
+    let (tx, requests) = mpsc::channel(1);
+    let (frames, rx) = mpsc::channel(32);
+    (
+        MeissaClient::start(Transport::Local {
+            requests: tx,
+            frames: rx,
+        }),
+        ServerConnection::Local { requests, frames },
+    )
+}
+
+/// One outstanding operation per connection. Streaming events may precede its reply.
 pub struct MeissaClient {
-    socket: Connection,
+    transport: Option<Transport>,
     pending: VecDeque<Update>,
     pub has_agents: bool,
 }
 
 impl MeissaClient {
+    const CLOSED: &'static str = "Machine request interrupted, reconnect before continuing";
+
     pub async fn connect(path: &Path) -> Result<Self> {
         let stream = UnixStream::connect(path).await.map_err(|err| {
             let reason = match err.kind() {
                 ErrorKind::NotFound | ErrorKind::ConnectionRefused => format!(
-                    "Cannot connect to Meissa at {}. Start it with: meissa --machine",
+                    "Cannot connect to Meissa at {}. Start it with: meissa machine serve",
                     path.display()
                 ),
                 _ => format!("Cannot open Meissa socket at {}", path.display()),
             };
             anyhow::Error::from(err).context(reason)
         })?;
-        let mut socket = Connection::new(stream)?;
-        let Some(Frame::Ready { has_agents }) = socket.read::<Frame>().await? else {
+        Self::start(Transport::Socket(Connection::new(stream)?)).await
+    }
+
+    async fn start(mut transport: Transport) -> Result<Self> {
+        let Frame::Ready { has_agents } = transport.receive().await? else {
             bail!("Missing Meissa greeting")
         };
         Ok(Self {
-            socket,
+            transport: Some(transport),
             pending: VecDeque::new(),
             has_agents,
         })
     }
 
-    async fn receive(&mut self) -> Result<Frame> {
-        self.socket.read().await?.context("Machine disconnected")
+    pub(crate) fn discard_old_snapshots(&mut self) {
+        self.pending.retain(|u| !matches!(u, Update::Directory(_)));
     }
 
-    pub async fn request(&mut self, op: Request) -> Result<Reply> {
-        self.socket.write(&op).await?;
+    pub(crate) async fn exchange(&mut self, op: Interaction) -> Result<Reply> {
+        // Replies have no IDs. Dropping an in-flight exchange must also drop
+        // the connection so its late result cannot satisfy another request.
+        let mut transport = self.transport.take().context(Self::CLOSED)?;
+        transport.send(op).await?;
         loop {
-            match self.receive().await? {
+            match transport.receive().await? {
                 Frame::Event(event) => self.pending.push_back(Update::Event(event.into())),
                 Frame::Approval(prompt) => self.pending.push_back(Update::Approval(prompt)),
-                Frame::Result(reply) => return reply.map_err(anyhow::Error::msg),
+                Frame::Directory(list) => self.pending.push_back(Update::Directory(list)),
+                Frame::Result(reply) => {
+                    self.transport = Some(transport);
+                    return reply.map_err(anyhow::Error::msg);
+                }
                 Frame::Ready { .. } => bail!("Unexpected Meissa greeting"),
             }
         }
     }
 
+    /// Safe to cancel while waiting for an update, including in a select loop.
     pub async fn next_update(&mut self) -> Result<Update> {
+        let transport = self.transport.as_mut().context(Self::CLOSED)?;
         if let Some(event) = self.pending.pop_front() {
             return Ok(event);
         }
-        match self.receive().await? {
+        match transport.receive().await? {
             Frame::Event(event) => Ok(Update::Event(event.into())),
             Frame::Approval(prompt) => Ok(Update::Approval(prompt)),
+            Frame::Directory(list) => Ok(Update::Directory(list)),
             _ => bail!("Unexpected Meissa reply"),
         }
     }
@@ -117,6 +201,43 @@ impl MeissaClient {
         match self.next_update().await? {
             Update::Event(event) => Ok(event),
             Update::Approval(_) => bail!("Unexpected approval request"),
+            Update::Directory(_) => bail!("Use next_update for directory subscriptions"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn check_cancelled_call(
+        client: impl Future<Output = Result<MeissaClient>>,
+        mut peer: ServerConnection,
+    ) -> Result<()> {
+        peer.write(Frame::Ready { has_agents: false }).await?;
+        let mut client = client.await?;
+
+        // Wait for delivery, then drop the caller before the peer can reply.
+        tokio::select! {
+            request = peer.read() => assert!(matches!(request?, Some(Interaction::WatchDirectory(true)))),
+            _ = client.dispatch(Interaction::WatchDirectory(true)) => panic!("No reply was sent"),
+        }
+        let _ = peer.write(Frame::Result(Ok(Reply::Submitted))).await;
+        let error = client.dispatch(Interaction::List).await.unwrap_err();
+        assert!(error.to_string().contains("reconnect"));
+        assert!(client.next_update().await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cancelled_call_cannot_leak_its_reply_to_the_next_call() -> Result<()> {
+        let (client, server) = local_pair();
+        check_cancelled_call(client, server).await?;
+        let (a, b) = UnixStream::pair()?;
+        check_cancelled_call(
+            MeissaClient::start(Transport::Socket(Connection::new(a)?)),
+            ServerConnection::Socket(Connection::new(b)?),
+        )
+        .await
     }
 }

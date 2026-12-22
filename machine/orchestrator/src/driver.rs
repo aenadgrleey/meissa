@@ -17,6 +17,8 @@ use uuid::Uuid;
 
 #[derive(Serialize, Deserialize)]
 struct Attempt {
+    #[serde(default)]
+    revision: i64,
     native: String,
     first: Uuid,
 }
@@ -54,6 +56,8 @@ impl Work {
             batch,
             last_start: p.last_start,
             last_answer: p.last_answer,
+            model: agent.model,
+            revision: agent.revision,
             instructions: agent.instructions,
             summary,
             provider_id: agent.auth_profile_id,
@@ -71,6 +75,8 @@ pub struct Work {
     provider: Arc<dyn Provider>,
     batch: Batch,
     instructions: String,
+    model: Option<String>,
+    revision: i64,
     summary: Option<String>,
     history: Vec<(Vec<String>, String)>,
     messages: Vec<dialog_segment::Message>,
@@ -132,18 +138,31 @@ impl Work {
     }
 
     async fn execute(&mut self, cancel: CancellationToken) -> Result<Entry> {
-        let cursor = if self.last_start.is_some() {
+        // A changed binding must not carry a native transcript, response ID
+        // or old instructions across accounts. Rebuild from committed text.
+        let completed = self
+            .last_start
+            .map(|seq| self.attempt(seq))
+            .transpose()?
+            .filter(|a| a.revision == self.revision);
+        let cursor = if completed.is_some() {
             let saved: Completed =
                 serde_json::from_str(&self.store.journal().checkpoint(self.id, self.last_answer)?)?;
             Some(Cursor::from_saved(saved.cursor))
         } else {
             None
         };
-        let previous = self
-            .recovery
-            .or(self.last_start)
-            .map(|seq| self.attempt(seq))
-            .transpose()?;
+        let previous = match self.recovery {
+            Some(seq) => {
+                let pending = self.attempt(seq)?;
+                ensure!(
+                    pending.revision == self.revision,
+                    "Attempt belongs to a different binding"
+                );
+                Some(pending)
+            }
+            None => completed,
+        };
         let request = OpenSegment {
             segment_id: self.segment,
             checkpoint: previous.as_ref().map(|attempt| Checkpoint {
@@ -152,6 +171,7 @@ impl Work {
                 pending: self.recovery.is_some(),
             }),
             context: SegmentContext {
+                model: self.model.as_deref(),
                 instructions: &self.instructions,
                 summary: self.summary.as_deref(),
                 history: &self.history,
@@ -180,6 +200,7 @@ impl Work {
             },
         };
         let checkpoint = Attempt {
+            revision: self.revision,
             native: segment.id(),
             first: messages[0].id,
         };

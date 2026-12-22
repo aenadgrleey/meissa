@@ -1,6 +1,6 @@
 # Contracts
 
-The [Remote contract](remote/README.md) describes published events for clients in any language. [Dialog events](events/src/lib.rs) also include internal Machine events and legacy replay formats. [Event derive](event-derive/src/lib.rs) requires exactly one of each attribute on every variant. The scope list must be nonempty and cannot repeat a group.
+The [Remote contract](remote/README.md) describes published events for clients in any language. [Dialog events](events/src/lib.rs) also include internal Machine events and legacy replay formats. [Event derive](event-derive/src/lib.rs) requires one kind, scope and retention on every variant. The scope list must be nonempty and cannot repeat a group.
 
 | Attribute | Meaning |
 |---|---|
@@ -12,6 +12,8 @@ The [Remote contract](remote/README.md) describes published events for clients i
 | `scope(owner_machine, other_machines)` | The owner and authorized peer Machines can receive the event. |
 | `retention(durable)` | A journal record with a local sequence. |
 | `retention(ephemeral)` | A live update with no durable copy or replay. |
+
+Only commands marked with `#[interaction]` have SDK and CLI bindings. The derive infers the method name from the event and uses the default reply unless the command overrides it. The existing retention attribute determines whether the input enters the journal. [Session commands](events/src/session.rs) are local and ephemeral. A handler can create separate durable events. See [adding an interaction](../machine/sdk/README.md#add-an-interaction).
 
 ## Routing
 

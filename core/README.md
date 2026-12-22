@@ -1,6 +1,6 @@
 # Shared Core
 
-Each running client is a [node](../docs/glossary.md#parts-of-the-system). The [socket client](src/socket.rs) sends [typed requests](src/lib.rs) and receives replies and authorized events. The [host](../cli/src/host.rs) owns one SQLite store and an orchestrator. The generic node API below is a proposal.
+Each running client is a [node](../docs/glossary.md#parts-of-the-system). The [client](src/socket.rs) sends [typed requests](src/lib.rs) and receives replies and authorized events. The [host](../cli/src/host.rs) owns one SQLite store and an orchestrator. The generic node API below is a proposal.
 
 ## Node lifetime and identity
 
@@ -30,7 +30,7 @@ This sketch describes the boundary. The type names and encoding can change. Mach
 
 A snapshot can skip intermediate values. Command processing needs every eligible durable record. Use a paged journal reader with an independent position for that path. Keep ephemeral output such as `AnswerDelta` separate from both. Filter reads, subscriptions and writes at the boundary. A shared interface does not give a Remote access to provider credentials, checkpoints or private summaries.
 
-The [CLI host](../docs/cli.md#local-startup) uses MachineStore directly. The terminal and both programmatic modes use MeissaClient. Each socket has an independent journal position and live subscription.
+The [CLI host](../docs/cli.md#local-startup) uses the [Machine SDK](../machine/sdk/README.md) for embedded clients and socket peers. The terminal and both programmatic modes use MeissaClient. Each client has an independent journal position and live subscription.
 
 ## Shared delivery, client-owned state
 

@@ -24,6 +24,21 @@ pub(crate) fn init(db: &mut Connection) -> Result<Uuid> {
         CREATE TABLE IF NOT EXISTS driver_checkpoints (
             seq INTEGER PRIMARY KEY REFERENCES events(seq), payload TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS dialog_events ON events(dialog,seq);")?;
+    // Keep the original column order for databases created before model selection.
+    for (table, column, definition) in [
+        ("agents", "model", "TEXT"),
+        ("segment_bindings", "model", "TEXT"),
+        ("segment_bindings", "revision", "INTEGER NOT NULL DEFAULT 0"),
+    ] {
+        if !tx
+            .prepare("SELECT 1 FROM pragma_table_info(?) WHERE name=?")?
+            .exists([table, column])?
+        {
+            tx.execute_batch(&format!(
+                "ALTER TABLE {table} ADD COLUMN {column} {definition}"
+            ))?;
+        }
+    }
     let legacy = !tx
         .prepare("SELECT 1 FROM pragma_table_info('events') WHERE name='event_id'")?
         .exists([])?;

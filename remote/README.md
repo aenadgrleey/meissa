@@ -11,12 +11,15 @@ The [terminal process](../cli/src/main.rs) gives each `InteractiveApp` a [Meissa
 ```mermaid
 flowchart LR
     view["PlainTerminal"] -->|Intent| decide["State.decide"]
-    decide -->|Effect| client["MeissaClient"]
+    decide -->|Machine interaction| client["MeissaClient"]
+    decide -->|Local selection| reduce
     client <-->|Unix socket| host["Machine host"]
     host <--> store[("MachineStore")]
     client -->|Results and observed events| reduce["State.reduce"]
     reduce -->|State and change| view
 ```
+
+The Remote subscribes to directory changes and reads the initial snapshot before processing input. `/use ID` selects a known dialog in that window. If another window shared the ID before its update arrived, the Remote reads the directory once more. An unknown ID leaves the previous selection in place. Creating a dialog still returns its ID to the caller.
 
 For example, typing `/switch reviewer` produces `Intent::SwitchAgent`. The app resolves the selected dialog before issuing an effect. The client appends a switch command. History shows the new agent when `Switched` or `SummaryFinished` arrives. A future button can emit the same intent.
 

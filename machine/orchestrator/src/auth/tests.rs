@@ -1,5 +1,6 @@
 use super::*;
 use crate::{AgentRegistry, Event, LimitSource, MachineOrchestrator, ProviderRegistry, Segment};
+use dialog_events::Setting;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -210,11 +211,11 @@ fn names_are_mutable_and_recreating_a_profile_cannot_redirect_a_segment() -> Res
     )?;
     assert_ne!(profiles.id("one")?, agents.get("a")?.auth_profile_id);
     assert_eq!(agents.segment(dialog, segment)?.auth_profile_id, "one");
-    agents.bind("a", "one")?;
+    agents.configure("a", Setting::Profile("one".into()))?;
     let repaired = agents.segment(dialog, segment)?.auth_profile_id;
     assert_eq!(repaired, profiles.id("one")?);
     profiles.add("other", AuthProfile::OpenAi { account: None })?;
-    agents.bind("a", "other")?;
+    agents.configure("a", Setting::Profile("other".into()))?;
     assert_eq!(agents.segment(dialog, segment)?.auth_profile_id, repaired);
     Ok(())
 }

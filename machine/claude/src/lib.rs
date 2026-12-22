@@ -35,14 +35,22 @@ pub struct Provider {
 #[async_trait]
 impl dialog_segment::Provider for Provider {
     async fn open(&self, request: OpenSegment<'_>) -> Result<OpenedSegment, ProviderError> {
-        let config = Some((self.home.clone(), self.anthropic_profile_name.clone()));
+        let config = Some((
+            self.home.clone(),
+            self.anthropic_profile_name.clone(),
+            request.context.model.map(str::to_owned),
+        ));
         let Some(saved) = request.checkpoint else {
-            return fresh(
-                self.binary.clone(),
-                request.context.initial_prompt(),
-                config,
-            )
-            .map_err(|_| ProviderError::Unavailable);
+            let mut prompt = request.context.initial_prompt();
+            if !request.context.history.is_empty() {
+                let history = serde_json::to_string(request.context.history)
+                    .map_err(|_| ProviderError::Unavailable)?;
+                prompt.push_str(&format!(
+                    "Previous turns (context only, user batches and assistant replies): {history}\n"
+                ));
+            }
+            return fresh(self.binary.clone(), prompt, config)
+                .map_err(|_| ProviderError::Unavailable);
         };
         let id = Uuid::parse_str(saved.native_id).map_err(|_| ProviderError::DeliveryUnknown)?;
         let projects = self
@@ -78,7 +86,7 @@ pub fn connect_with_binary(binary: OsString) -> Result<OpenedSegment> {
     fresh(binary, String::new(), None)
 }
 
-type Config = Option<(std::path::PathBuf, Option<String>)>;
+type Config = Option<(std::path::PathBuf, Option<String>, Option<String>)>;
 
 fn fresh(binary: OsString, prompt: String, config: Config) -> Result<OpenedSegment> {
     let log = EventLog::new(Uuid::new_v4().to_string());
@@ -211,7 +219,10 @@ async fn request(
     prompt: &str,
 ) -> Result<(Uuid, String)> {
     let mut command = Command::new(binary);
-    if let Some((home, name)) = config {
+    if let Some((home, name, model)) = config {
+        if let Some(model) = model {
+            command.arg("--model").arg(model);
+        }
         configure(&mut command, &home, name.as_deref());
     }
     let mut child = command

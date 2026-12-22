@@ -1,7 +1,5 @@
-use crate::session::Session;
 use anyhow::{Context, Result, ensure};
-use dialog_orchestrator::{MachineOrchestrator, MachineStore};
-use meissa_core::Connection;
+use meissa_sdk::machine::Machine;
 use std::{
     fs::{self, DirBuilder, File},
     os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt},
@@ -10,9 +8,7 @@ use std::{
 use tokio::{
     net::UnixListener,
     signal::unix::{SignalKind, signal},
-    task::JoinSet,
 };
-use tokio_util::sync::CancellationToken;
 
 struct SocketPath<'a>(&'a Path);
 impl Drop for SocketPath<'_> {
@@ -21,7 +17,7 @@ impl Drop for SocketPath<'_> {
     }
 }
 
-pub async fn run(root: &Path, path: &Path) -> Result<()> {
+pub fn lock(root: &Path) -> Result<File> {
     DirBuilder::new().recursive(true).mode(0o700).create(root)?;
     let metadata = root.symlink_metadata()?;
     ensure!(
@@ -38,6 +34,11 @@ pub async fn run(root: &Path, path: &Path) -> Result<()> {
         .open(root.join("machine.lock"))?;
     lock.try_lock()
         .context("A Meissa Machine is already running")?;
+    Ok(lock)
+}
+
+pub async fn run(root: &Path, path: &Path) -> Result<()> {
+    let _lock = lock(root)?;
     if let Ok(meta) = path.symlink_metadata() {
         ensure!(
             meta.file_type().is_socket(),
@@ -51,34 +52,25 @@ pub async fn run(root: &Path, path: &Path) -> Result<()> {
         );
         fs::remove_file(path)?;
     }
-    let store = MachineStore::open(&root.join("machine.db"))?;
+    let mut machine = Machine::open(&root.join("machine.db"))?;
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let listener = UnixListener::bind(path)?;
     let _endpoint = SocketPath(path);
     fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-    let shutdown = CancellationToken::new();
-    let mut machine = tokio::spawn(MachineOrchestrator::new(store.clone()).run(shutdown.clone()));
-    let mut clients = JoinSet::new();
     eprintln!("Machine listening at {}", path.display());
     loop {
         tokio::select! {
-            done = &mut machine => return done?,
+            done = machine.wait() => return done,
             _ = terminate.recv() => break,
             _ = interrupt.recv() => break,
-            _ = clients.join_next(), if !clients.is_empty() => {},
             accepted = listener.accept() => {
                 let (peer, _) = accepted?;
-                let store = store.clone();
-                clients.spawn(async move {
-                    let socket = Connection::new(peer)?;
-                    Session::new(store).serve(socket).await
-                });
+                // A rejected peer must not terminate the host.
+                let _ = machine.accept(peer);
             }
         }
     }
     drop(listener);
-    clients.shutdown().await;
-    shutdown.cancel();
-    machine.await?
+    machine.shutdown().await
 }
