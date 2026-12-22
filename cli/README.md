@@ -4,6 +4,18 @@ Build from the repository root with `cargo build --locked -p meissa`. Start `tar
 
 Machine opens `~/.meissa/machine.db` and listens on `~/.meissa/default.sock`. It does not import experimental databases automatically. Launch it in a trusted working directory. Opening an existing database can resume pending requests and launch configured executables. Dialogs, summaries, imported context and instructions are plaintext. Live sends and summarization consume provider usage.
 
+## Local macOS signing
+
+For a personal development checkout, run `scripts/macos/setup-signing` once, then rebuild with Cargo from the workspace. This opt-in [setup](../scripts/macos/setup-signing) creates a non-extractable code signing key named "Meissa Local Development" in the login keychain. It writes a gitignored Cargo configuration for this checkout. No root trust or distribution certificate is required.
+
+The [linker wrapper](../scripts/macos/meissa-linker) signs the local Meissa executable with identifier `dev.meissa.local`. The generated configuration disables post-link stripping for the release binary because stripping replaces the signature. Only enable signing in a checkout whose code you trust. Do not distribute these builds.
+
+On macOS 26, the OpenAI Keychain item recorded individual binary hashes even after "Always Allow". Setup therefore installs a separate, signed `.cargo/meissa-auth` in the checkout. When prompted, choose "Always Allow" for `meissa-auth` accessing `meissa.openai.direct`. Each account can prompt separately. The helper stays in place across Cargo builds and cleans.
+
+When Machine needs a fresh access token, it checks the helper's signature and starts it with a private socket pair. The [helper](../machine/openai-auth/src/local.rs) checks the socket creator's macOS audit token against the Meissa identifier and local signing certificate before accessing Keychain. It handles sign-in and refresh, returns only the access token and its expiry over the socket, then exits. It has no listening port or token output on stdout. A failed check stops authentication. Builds without the local configuration continue to use Keychain directly.
+
+Run `scripts/macos/setup-signing --update-auth` after changing the helper or its OAuth logic. Replacing the helper may require a fresh Keychain approval. Anyone who can sign code with this key can create a trusted Meissa build. Keep the key private.
+
 ## First conversation
 
 At the prompt, enter one command per line:

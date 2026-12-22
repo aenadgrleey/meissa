@@ -11,6 +11,10 @@ use std::{
     process::Command,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+mod local;
+#[doc(hidden)]
+pub use local::serve_local_auth;
+
 const SERVICE: &str = "meissa.openai.direct";
 const API: &str = "https://api.openai.com/v1";
 const TOKEN: &str = "https://auth.openai.com/api/accounts/oauth/token";
@@ -102,7 +106,8 @@ fn sign_in(http: &Client) -> Result<Value> {
     ]);
     eprintln!("Continue with ChatGPT in Zen. Waiting for approval for 15 minutes.");
     ensure!(
-        Command::new("open")
+        Command::new("/usr/bin/open")
+            .stdin(std::process::Stdio::null())
             .args(["-a", "Zen", url.as_str()])
             .status()?
             .success(),
@@ -202,14 +207,18 @@ impl AccessCache {
 
 /// Blocking OAuth entry point for the Responses WebSocket driver.
 pub fn account_access(account: Option<&str>) -> Result<String> {
-    let client = Client::builder()
-        .timeout(Duration::from_secs(30))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()?;
+    let client = oauth_client()?;
     match account {
         Some(label) => profile_access(&client, label),
         None => access(&client),
     }
+}
+
+fn oauth_client() -> Result<Client> {
+    Ok(Client::builder()
+        .timeout(Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?)
 }
 
 pub fn access(http: &Client) -> Result<String> {
@@ -278,6 +287,13 @@ pub fn profile_access(http: &Client, label: &str) -> Result<String> {
 }
 
 fn load_access(http: &Client, key: &str) -> Result<(String, u64)> {
+    if let Some(helper) = option_env!("MEISSA_AUTH_HELPER") {
+        return local::request(helper, key);
+    }
+    keychain_access(http, key)
+}
+
+fn keychain_access(http: &Client, key: &str) -> Result<(String, u64)> {
     let mut data = match read(key)? {
         None => {
             let new = sign_in(http)?;

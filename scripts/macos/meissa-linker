@@ -1,0 +1,19 @@
+#!/bin/bash
+# Cargo calls the linker for dependencies, tests and build scripts too.
+set -euo pipefail
+if [[ "${CARGO_BIN_NAME:-}" != meissa || "${CARGO_PKG_NAME:-}" != meissa ]]; then
+    exec /usr/bin/cc "$@"
+fi
+/usr/bin/cc "$@"
+while [[ $# -gt 1 ]]; do
+    if [[ "$1" == -o ]]; then
+        output=$2
+        break
+    fi
+    shift
+done
+: "${output:?missing linker output}"
+/usr/bin/codesign --force --options runtime --timestamp=none --identifier dev.meissa.local \
+    --sign "${MEISSA_SIGNING_IDENTITY:?run scripts/macos/setup-signing first}" "$output" 2> >(sed '/: replacing existing signature$/d' >&2)
+/usr/bin/codesign --verify --strict \
+    -R="identifier \"dev.meissa.local\" and certificate leaf = H\"$MEISSA_SIGNING_IDENTITY\"" "$output"

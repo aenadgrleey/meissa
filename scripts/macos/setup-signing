@@ -1,0 +1,74 @@
+#!/bin/bash
+# Opt-in development signing for this checkout. Never sign distribution builds with this key.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/../.."
+name="Meissa Local Development"
+keychain="$HOME/Library/Keychains/login.keychain-db"
+config=.cargo/config.toml
+helper=.cargo/meissa-auth
+if [[ $# -gt 1 || ( $# -eq 1 && $1 != --update-auth ) ]]; then
+    echo "Usage: scripts/macos/setup-signing [--update-auth]" >&2
+    exit 1
+fi
+if [[ -e .cargo/config || -L "$config" ]] || { [[ -e "$config" ]] && ! grep -qx '# Meissa local signing' "$config"; }; then
+    echo "A local Cargo config already exists. Merge the linker settings manually." >&2
+    exit 1
+fi
+
+if ! /usr/bin/security find-certificate -c "$name" "$keychain" >/dev/null 2>&1; then
+    # security import requires a seekable input. Restrict the staging directory and
+    # remove it immediately after importing the non-extractable key.
+    stage=$(mktemp -d "${TMPDIR:-/tmp}/meissa-sign.XXXXXXXX")
+    trap 'rm -f "$stage/key.pem" "$stage/cert.pem" "$stage/sign.p12"; rmdir "$stage"' EXIT
+    wrap=$(/usr/bin/openssl rand -hex 32)
+    /usr/bin/openssl req -batch -new -x509 -newkey rsa:3072 -passout fd:3 3<<<"$wrap" -sha256 -days 1825 \
+        -subj "/CN=$name/" -addext 'basicConstraints=critical,CA:FALSE' \
+        -addext 'keyUsage=critical,digitalSignature' -addext 'extendedKeyUsage=critical,codeSigning' \
+        -keyout "$stage/key.pem" -out "$stage/cert.pem"
+    /usr/bin/openssl pkcs12 -export -inkey "$stage/key.pem" -in "$stage/cert.pem" \
+        -name "$name" -passin fd:3 -passout fd:4 -out "$stage/sign.p12" 3<<<"$wrap" 4<<<"$wrap"
+    /usr/bin/security import "$stage/sign.p12" -f pkcs12 -P "$wrap" -k "$keychain" -x -T /usr/bin/codesign
+    rm -f "$stage/key.pem" "$stage/cert.pem" "$stage/sign.p12"
+    rmdir "$stage"
+    unset wrap
+    trap - EXIT
+fi
+identity=$(/usr/bin/security find-identity -p codesigning "$keychain" |
+    awk -v name="\"$name\"" 'index($0, name) && $2 ~ /^[0-9A-Fa-f]+$/ {print $2}' | sort -u)
+if ! [[ "$identity" =~ ^[0-9A-Fa-f]{40}$ ]]; then
+    echo "Expected a single $name signing identity in the login keychain." >&2
+    exit 1
+fi
+mkdir -p .cargo
+cat > "$config" <<TOML
+# Meissa local signing
+[target.'cfg(target_os = "macos")']
+linker = "scripts/macos/meissa-linker"
+
+# On macOS, stripping after the linker runs replaces the development signature.
+[profile.release.package.meissa]
+strip = "none"
+
+[env]
+MEISSA_SIGNING_IDENTITY = "$identity"
+MEISSA_AUTH_HELPER = { value = ".cargo/meissa-auth", relative = true }
+TOML
+verify_auth() {
+    /usr/bin/codesign --verify --strict \
+        -R="identifier \"dev.meissa.local.auth\" and certificate leaf = H\"$identity\"" "$1"
+}
+if [[ ! -e "$helper" || ${1:-} == --update-auth ]]; then
+    cargo build --locked --release -p meissa-openai-auth --bin meissa-auth
+    staged=$(mktemp .cargo/meissa-auth.XXXXXXXX)
+    trap 'rm -f "$staged"' EXIT
+    /usr/bin/install -m 700 "${CARGO_TARGET_DIR:-target}/release/meissa-auth" "$staged"
+    /usr/bin/codesign --force --options runtime --timestamp=none --identifier dev.meissa.local.auth \
+        --sign "$identity" "$staged"
+    verify_auth "$staged"
+    mv -f "$staged" "$helper"
+    trap - EXIT
+else
+    verify_auth "$helper"
+fi
+echo "Enabled local signing for the meissa executable in this checkout."

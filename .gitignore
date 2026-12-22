@@ -6,3 +6,7 @@ server/powersync/cli.yaml
 /experiments/*/target/
 /experiments/machine/*.db*
 /experiments/machine/*.sqlite*
+
+# Per-checkout macOS signing settings
+/.cargo/config.toml
+/.cargo/meissa-auth
