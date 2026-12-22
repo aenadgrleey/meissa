@@ -19,6 +19,7 @@ fn fresh() -> OpenSegment<'static> {
 fn claude_provider(fake: &Claude) -> segment_claude::Provider {
     segment_claude::Provider {
         binary: fake.launcher(),
+        anthropic_profile_name: None,
         home: fake.path().join("profile"),
     }
 }

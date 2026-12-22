@@ -29,6 +29,7 @@ pub(crate) struct DialogState<'a> {
     pub startup: bool,
     pub has_answer: bool,
     pub provider_paused: bool,
+    pub send_stopped: bool,
 }
 
 pub(crate) struct ChangedDialog<'a> {
@@ -74,6 +75,10 @@ impl SchedulingState {
         self.page.cursor.applied
     }
 
+    pub fn profiles(&self) -> &[crate::AuthProfileState] {
+        &self.page.profiles
+    }
+
     pub fn dialog(&self, id: DialogId) -> Result<&Projection> {
         self.page
             .dialogs
@@ -114,10 +119,9 @@ impl SchedulingState {
                             has_answer: projection.last_answer_id.is_some(),
                             pending_cancels: &projection.pending_cancels,
                             accepted_cancel: projection.accepted_cancel,
-                            provider_paused: projection
-                                .segment
-                                .as_ref()
-                                .is_some_and(|s| self.page.paused.contains(&s.agent)),
+                            provider_paused: self.page.paused.contains(&id),
+                            send_stopped: projection.stop_pending
+                                || self.page.stopped.contains(&id),
                         };
                         Some(ChangedDialog {
                             id,

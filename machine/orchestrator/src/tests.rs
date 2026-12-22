@@ -151,7 +151,7 @@ use tokio::net::TcpListener;
 use tokio_tungstenite::{accept_async, tungstenite::Message as Frame};
 
 #[tokio::test]
-async fn subscription_limit_pauses_only_this_instance_and_survives_restart() -> Result<()> {
+async fn subscription_limit_stops_only_this_profile_until_explicit_retry() -> Result<()> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let port = listener.local_addr()?.port();
     let good = openai::Server::start().await;
@@ -224,6 +224,11 @@ async fn subscription_limit_pauses_only_this_instance_and_survives_restart() -> 
     );
     store.append(Uuid::nil(), Event::ResumeProvider("main".into()))?;
     drain(&store).await?;
+    assert!(store.projections().dialog(first)?.blocked);
+    assert!(store.projections().dialog(second)?.blocked);
+    store.append(first, Event::Retry)?;
+    store.append(second, Event::Retry)?;
+    drain(&store).await?;
     let inputs = timeout(Duration::from_secs(3), peer).await???;
     assert_eq!(inputs[0][0]["content"], "first");
     assert!(
@@ -291,7 +296,7 @@ fn automatic_resume_requires_a_future_deadline() {
         pause(UsageLimitReached {
             resets_at: Some(999)
         }),
-        Some(999)
+        None
     );
     for e in [
         RateLimited { retry_after: None },
@@ -423,9 +428,7 @@ async fn older_database_keeps_history_after_upgrade() -> Result<()> {
     providers.add("local", ProviderConfig::Fixture(server.port))?;
     agents.add("test", "local", "")?;
     let id = create(&store)?;
-    let Event::Created(seg) = store.journal().since(0)?.remove(0).envelope.event else {
-        unreachable!()
-    };
+    let seg = store.projections().dialog(id)?.segment.unwrap();
     let first = Uuid::new_v4();
     let input = store.append(id, Event::Message(first, "old question".into()))?;
     for legacy in [
@@ -513,25 +516,42 @@ fn arrival_during_selection_does_not_expand_the_started_batch() -> Result<()> {
 #[test]
 fn old_provider_registrations_select_the_same_websocket_driver() -> Result<()> {
     let temp = tempfile::tempdir()?;
-    let store = MachineStore::open(&temp.path().join("db"))?;
-    let registry = ProviderRegistry::open(store.clone());
-    for (id, config, expected) in [
-        ("legacy", json!("OpenAi"), None),
-        ("default", json!({"WebSocket":{"account":null}}), None),
-        (
-            "named",
-            json!({"WebSocket":{"profile":"second"}}),
-            Some("second"),
-        ),
+    let path = temp.path().join("db");
+    let mut db = rusqlite::Connection::open(&path)?;
+    crate::schema::init(&mut db)?;
+    for (id, config) in [
+        ("legacy", json!("OpenAi")),
+        ("default", json!({"WebSocket":{"account":null}})),
+        ("named", json!({"WebSocket":{"profile":"second"}})),
     ] {
-        store.db().execute(
+        db.execute(
             "INSERT INTO providers VALUES (?,?)",
             [id, &config.to_string()],
         )?;
-        let ProviderConfig::OpenAi { account } = registry.get(id)? else {
-            panic!("Expected OpenAI")
-        };
-        assert_eq!(account.as_deref(), expected);
+        db.execute("INSERT INTO agents VALUES(?,?,'')", [id, id])?;
+    }
+    drop(db);
+    for _ in 0..2 {
+        let store = MachineStore::open(&path)?;
+        let registry = ProviderRegistry::open(store.clone());
+        let agents = AgentRegistry::open(store.clone());
+        assert_eq!(store.projections().auth_profiles()?.len(), 2);
+        assert_eq!(registry.id("legacy")?, registry.id("default")?);
+        assert_eq!(
+            agents.get("default")?.auth_profile_id,
+            agents.get("legacy")?.auth_profile_id
+        );
+        assert_eq!(
+            registry.get("default")?,
+            AuthProfile::OpenAi { account: None }
+        );
+        assert_eq!(
+            registry.get("named")?,
+            AuthProfile::OpenAi {
+                account: Some("second".into())
+            }
+        );
+        assert_eq!(store.journal().since(0)?.len(), 3);
     }
     Ok(())
 }
@@ -578,7 +598,7 @@ async fn replay_finishes_all_pages_before_scheduling_a_dialog() -> Result<()> {
     let id = create(&store)?;
     // Leave a queued message at the end of the first page. The next page
     // contains both the selection and the completed answer.
-    for _ in 0..254 {
+    for _ in 0..253 {
         store.append(id, Event::Retry)?;
     }
     send(&store, id, "first")?;
@@ -615,7 +635,15 @@ fn feedback_requires_a_real_command_in_this_dialog() -> Result<()> {
     let (_, fact) = store.commit(id, Entry::from(Event::Cancelled).caused_by(command))?;
     assert!(store.commit(id, feedback().caused_by(fact)).is_err());
     assert!(store.append(id, Event::CommandAccepted).is_err());
-    assert_eq!(store.journal().since(0)?.len(), 4);
+    assert_eq!(
+        store
+            .journal()
+            .since(0)?
+            .iter()
+            .filter(|r| !r.envelope.dialog.is_nil())
+            .count(),
+        4
+    );
     Ok(())
 }
 
@@ -1227,7 +1255,7 @@ fn rebuild_resumes_at_last_committed_page_and_skips_idle_history() -> Result<()>
         providers.add("local", ProviderConfig::OpenAi { account: None })?;
         agents.add("test", "local", "")?;
         let id = create(&store)?;
-        for _ in 0..255 {
+        for _ in 0..254 {
             store.append(id, Event::Retry)?;
         }
         id
@@ -1353,7 +1381,7 @@ async fn scheduling_drains_pages_and_rechecks_writes_during_a_scan() -> Result<(
         ids[0],
         Event::ProviderFailed {
             provider: "local".into(),
-            error: ProviderError::AuthenticationRequired,
+            error: ProviderError::Unavailable,
             retry_at: None,
         }
         .into(),

@@ -2,7 +2,7 @@
 use anyhow::{Context, Result};
 use dialog_events::DialogId;
 use meissa_core::MeissaClient;
-pub use meissa_core::{Directory, Registration, Reply, Request as Effect};
+pub use meissa_core::{Directory, ProfileCommand, Registration, Reply, Request as Effect};
 use std::future::Future;
 
 mod state;
@@ -11,6 +11,7 @@ pub use state::{Change, State, history};
 #[derive(Debug)]
 pub enum Intent {
     Register(Registration),
+    Profile(ProfileCommand),
     List,
     NewDialog(String),
     SelectDialog(DialogId),
@@ -87,6 +88,7 @@ impl State {
         let selected = || self.selected.context("Select a dialog first");
         Ok(match intent {
             Intent::Register(registration) => Effect::Register(registration),
+            Intent::Profile(command) => Effect::Profile(command),
             Intent::List => Effect::List,
             Intent::NewDialog(agent) => Effect::NewDialog(agent),
             Intent::SelectDialog(id) => Effect::SelectDialog(id),

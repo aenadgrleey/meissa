@@ -14,6 +14,11 @@ pub(crate) fn init(db: &mut Connection) -> Result<Uuid> {
             seq INTEGER PRIMARY KEY, dialog TEXT NOT NULL, payload TEXT NOT NULL,
             event_id TEXT NOT NULL, created_at INTEGER NOT NULL, caused_by TEXT REFERENCES events(event_id)
         );
+        CREATE TABLE IF NOT EXISTS segment_bindings (
+            dialog TEXT NOT NULL, segment TEXT NOT NULL, agent TEXT NOT NULL,
+            profile_id TEXT NOT NULL REFERENCES providers(id), instructions TEXT NOT NULL,
+            PRIMARY KEY(dialog,segment));
+        CREATE INDEX IF NOT EXISTS segment_profile ON segment_bindings(profile_id);
         CREATE TABLE IF NOT EXISTS initial_context (
             dialog TEXT PRIMARY KEY, turns TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS driver_checkpoints (

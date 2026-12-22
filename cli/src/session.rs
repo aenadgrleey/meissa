@@ -51,9 +51,25 @@ impl Session {
 
     fn register(&self, registration: Registration) -> Result<Reply> {
         match registration {
-            Registration::Claude { name, binary, home } => {
+            Registration::Claude {
+                name,
+                binary,
+                home,
+                anthropic_profile_name,
+            } => {
+                self.providers.add(
+                    &name,
+                    ProviderConfig::Claude {
+                        binary,
+                        home,
+                        anthropic_profile_name,
+                    },
+                )?;
+                Ok(Reply::ProviderAdded(name))
+            }
+            Registration::OpenAiApiKey { name, key_name } => {
                 self.providers
-                    .add(&name, ProviderConfig::Claude { binary, home })?;
+                    .add(&name, ProviderConfig::OpenAiApiKey { key_name })?;
                 Ok(Reply::ProviderAdded(name))
             }
             Registration::OpenAi { name, account } => {
@@ -83,13 +99,17 @@ impl Session {
             }
         }
         let mut providers = Vec::new();
-        for name in self.providers.list()? {
+        for auth in self.store.projections().auth_profiles()? {
+            let name = auth.name.clone();
             let config = self.providers.get(&name)?;
             providers.push(ProviderInfo {
-                paused: availability.get(&name).cloned(),
-                openai: matches!(config, ProviderConfig::OpenAi { .. }),
+                paused: availability.get(&auth.profile_id).cloned(),
+                refreshing: self.store.refreshing(&auth.profile_id),
+                auth,
+                openai: !matches!(config, ProviderConfig::Claude { .. }),
                 account: match config {
                     ProviderConfig::OpenAi { account } => account,
+                    ProviderConfig::OpenAiApiKey { .. } => Some("API key".into()),
                     _ => None,
                 },
                 name,
@@ -109,6 +129,21 @@ impl Session {
         };
         let (id, event) = match request {
             Request::Register(registration) => return self.register(registration),
+            Request::Profile(op) => {
+                use dialog_orchestrator::AuthAction;
+                use meissa_core::ProfileCommand::*;
+                match op {
+                    Refresh(name) => self
+                        .store
+                        .request_auth(name.as_deref(), AuthAction::Refresh)?,
+                    SignIn(name) => self.store.request_auth(Some(&name), AuthAction::SignIn)?,
+                    SignOut(name) => self.store.request_auth(Some(&name), AuthAction::SignOut)?,
+                    Rename(name, new) => self.providers.rename(&name, &new)?,
+                    Delete(name) => self.providers.delete(&name)?,
+                    Bind(agent, name) => self.agents.bind(&agent, &name)?,
+                }
+                return Ok(Reply::Directory(self.directory()?));
+            }
             Request::List => return Ok(Reply::Directory(self.directory()?)),
             Request::NewDialog(agent) => {
                 let id = Uuid::new_v4();
@@ -312,9 +347,9 @@ mod tests {
         let (mut broken, reader) = pair()?;
         drop(reader);
         assert!(client.read_pending(&mut broken).await.is_err());
-        assert_eq!(client.seen, 0);
+        assert_eq!(client.seen, 1); // Private profile creation is skipped.
         let (mut sender, mut reader) = pair()?;
-        let expected = store.journal().since(0)?;
+        let expected = store.journal().since(client.seen)?;
         let read = async {
             for record in &expected {
                 let Some(Frame::Event(event)) = reader.read::<Frame>().await? else {

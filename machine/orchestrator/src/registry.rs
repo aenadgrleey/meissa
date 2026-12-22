@@ -1,4 +1,7 @@
-use crate::store::MachineStore;
+use crate::{
+    AuthAccess, AuthProfileEvent, AuthProvider, Event, LocalAuth,
+    store::{MachineStore, profiles},
+};
 use anyhow::{Context, Result, ensure};
 use dialog_segment::Provider;
 use rusqlite::params;
@@ -8,49 +11,95 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
 };
+use uuid::Uuid;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub enum ProviderConfig {
+pub type ProviderConfig = AuthProfile;
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AuthProfile {
     Claude {
         binary: PathBuf,
         home: PathBuf,
+        #[serde(default)]
+        anthropic_profile_name: Option<String>,
     },
     #[serde(alias = "WebSocket")]
     OpenAi {
         #[serde(alias = "profile")]
         account: Option<String>,
     },
+    OpenAiApiKey {
+        key_name: String,
+    },
     #[cfg(test)]
     Fixture(u16),
 }
-impl ProviderConfig {
-    fn instantiate(self) -> Arc<dyn Provider> {
+impl AuthProfile {
+    pub(crate) fn decode(config: &str) -> Result<Self> {
+        if config == r#""OpenAi""# {
+            return Ok(Self::OpenAi { account: None });
+        }
+        Ok(serde_json::from_str(config)?)
+    }
+    pub(crate) fn load(db: &rusqlite::Connection, id: &str) -> Result<Self> {
+        let config: String = db
+            .query_row("SELECT config FROM providers WHERE id=?", [id], |r| {
+                r.get(0)
+            })
+            .context("Unknown auth profile")?;
+        Self::decode(&config)
+    }
+    fn instantiate(
+        self,
+        auth: Arc<dyn AuthProvider>,
+        store: MachineStore,
+        id: String,
+        generation: i64,
+    ) -> Arc<dyn Provider> {
         match self {
-            Self::Claude { binary, home } => Arc::new(segment_claude::Provider {
+            Self::Claude {
+                binary,
+                home,
+                anthropic_profile_name,
+            } => Arc::new(segment_claude::Provider {
                 binary: binary.into_os_string(),
                 home,
+                anthropic_profile_name,
             }),
-            Self::OpenAi { account } => Arc::new(segment_openai::Provider::new(
-                segment_openai::DEFAULT_MODEL,
-                account,
-            )),
+            Self::OpenAi { .. } | Self::OpenAiApiKey { .. } => {
+                Arc::new(segment_openai::Provider::managed(
+                    segment_openai::DEFAULT_MODEL.into(),
+                    move || match auth.access(&self)? {
+                        Some(AuthAccess::ChatGpt(value)) => Ok(value.into()),
+                        Some(AuthAccess::OpenAiApiKey(key)) => {
+                            Ok(segment_openai::Access::Platform(key))
+                        }
+                        _ => anyhow::bail!("Sign in required"),
+                    },
+                    move || {
+                        store.projections().auth_profile(&id).is_ok_and(|s| {
+                            s.is_some_and(|s| s.generation == generation && !profiles::stopped(&s))
+                        })
+                    },
+                ))
+            }
             #[cfg(test)]
             Self::Fixture(port) => Arc::new(segment_openai::Provider::loopback(port)),
         }
     }
 }
 
-type Instances = HashMap<String, Arc<dyn Provider>>;
+type Instances = HashMap<String, (i64, Arc<dyn Provider>)>;
 
 #[derive(Clone)]
 pub struct ProviderRegistry {
     store: MachineStore,
+    pub(crate) auth: Arc<dyn AuthProvider>,
     instances: Arc<Mutex<Instances>>,
 }
 #[derive(Clone)]
 pub struct AgentRegistry(MachineStore);
 pub struct Agent {
-    pub provider: String,
+    pub auth_profile_id: String,
     pub instructions: String,
 }
 
@@ -68,46 +117,93 @@ impl ProviderRegistry {
     pub fn open(store: MachineStore) -> Self {
         Self {
             store,
+            auth: Arc::new(LocalAuth),
             instances: Default::default(),
         }
     }
-    pub fn add(&self, id: &str, p: ProviderConfig) -> Result<()> {
-        valid(id)?;
-        self.store.db().execute(
-            "INSERT INTO providers VALUES(?,?)",
-            params![id, serde_json::to_string(&p)?],
+    pub fn add(&self, name: &str, profile: AuthProfile) -> Result<()> {
+        valid(name)?;
+        match &profile {
+            AuthProfile::OpenAiApiKey { key_name } => ensure!(
+                !key_name.is_empty()
+                    && key_name.len() <= 48
+                    && key_name
+                        .bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_'),
+                "Use the environment variable suffix, e.g. WORK"
+            ),
+            AuthProfile::OpenAi {
+                account: Some(label),
+            } => meissa_openai_auth::validate_label(label)?,
+            _ => {}
+        }
+        self.store.add_profile(name, profile)
+    }
+    pub fn id(&self, name: &str) -> Result<String> {
+        profiles::resolve(&self.store.db(), name)
+    }
+    pub fn rename(&self, name: &str, new: &str) -> Result<()> {
+        valid(new)?;
+        self.store.commit(
+            Uuid::nil(),
+            Event::AuthProfile(AuthProfileEvent::Renamed {
+                profile_id: self.id(name)?,
+                name: new.into(),
+            })
+            .into(),
         )?;
         Ok(())
     }
-    pub fn get(&self, id: &str) -> Result<ProviderConfig> {
-        let config: String = self
-            .store
-            .db()
-            .query_row("SELECT config FROM providers WHERE id=?", [id], |r| {
-                r.get(0)
-            })
-            .context("Unknown provider")?;
-        // Older databases stored the default OpenAI registration as a unit variant.
-        if config == r#""OpenAi""# {
-            return Ok(ProviderConfig::OpenAi { account: None });
-        }
-        Ok(serde_json::from_str(&config)?)
+    pub fn delete(&self, name: &str) -> Result<()> {
+        let profile_id = self.id(name)?;
+        ensure!(
+            !self.store.refreshing(&profile_id),
+            "Profile operation in progress"
+        );
+        self.store.commit(
+            Uuid::nil(),
+            Event::AuthProfile(AuthProfileEvent::Deleted { profile_id }).into(),
+        )?;
+        Ok(())
     }
-    // Registrations are insert-only, so cached instances never need invalidation.
+    pub fn get(&self, name: &str) -> Result<AuthProfile> {
+        let id = self.id(name)?;
+        self.by_id(&id)
+    }
+    pub(crate) fn by_id(&self, id: &str) -> Result<AuthProfile> {
+        let db = self.store.db();
+        ensure!(profiles::read(&db, id)?.is_some(), "Missing auth profile");
+        AuthProfile::load(&db, id)
+    }
     pub(crate) fn instance(&self, id: &str) -> Result<Arc<dyn Provider>> {
+        let state = self
+            .store
+            .projections()
+            .auth_profile(id)?
+            .context("Missing auth profile")?;
         let mut instances = self.instances.lock().unwrap();
-        if let Some(instance) = instances.get(id) {
+        if let Some((generation, instance)) = instances.get(id)
+            && *generation == state.generation
+        {
             return Ok(instance.clone());
         }
-        let instance = self.get(id)?.instantiate();
-        instances.insert(id.to_owned(), instance.clone());
+        let instance = self.by_id(id)?.instantiate(
+            self.auth.clone(),
+            self.store.clone(),
+            id.into(),
+            state.generation,
+        );
+        instances.insert(id.into(), (state.generation, instance.clone()));
         Ok(instance)
     }
     pub fn list(&self) -> Result<Vec<String>> {
-        let db = self.store.db();
-        let mut q = db.prepare("SELECT id FROM providers ORDER BY id")?;
-        Ok(q.query_map([], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?)
+        Ok(self
+            .store
+            .projections()
+            .auth_profiles()?
+            .into_iter()
+            .map(|s| s.name)
+            .collect())
     }
 }
 impl AgentRegistry {
@@ -145,11 +241,49 @@ impl AgentRegistry {
     }
     pub fn add(&self, id: &str, provider: &str, instructions: &str) -> Result<()> {
         valid(id)?;
-        self.0.db().execute(
+        let db = self.0.db();
+        let provider = profiles::resolve(&db, provider)?;
+        db.execute(
             "INSERT INTO agents VALUES(?,?,?)",
             params![id, provider, instructions],
         )?;
         Ok(())
+    }
+    pub fn bind(&self, agent: &str, name: &str) -> Result<()> {
+        let mut db = self.0.db();
+        let db = db.transaction()?;
+        let id = profiles::resolve(&db, name)?;
+        ensure!(
+            db.execute(
+                "UPDATE agents SET provider=? WHERE id=?",
+                params![id, agent]
+            )? == 1,
+            "Unknown agent"
+        );
+        // A new default never redirects an existing segment. Explicit rebinding
+        // also repairs dangling references left by profile deletion.
+        db.execute(
+            "UPDATE segment_bindings SET profile_id=? WHERE agent=? AND NOT EXISTS
+            (SELECT 1 FROM auth_profiles WHERE id=segment_bindings.profile_id)",
+            params![id, agent],
+        )?;
+        db.commit()?;
+        Ok(())
+    }
+    pub(crate) fn segment(&self, dialog: Uuid, segment: Uuid) -> Result<Agent> {
+        self.0
+            .db()
+            .query_row(
+                "SELECT profile_id,instructions FROM segment_bindings WHERE dialog=? AND segment=?",
+                [dialog.to_string(), segment.to_string()],
+                |r| {
+                    Ok(Agent {
+                        auth_profile_id: r.get(0)?,
+                        instructions: r.get(1)?,
+                    })
+                },
+            )
+            .context("Unknown segment binding")
     }
     pub fn get(&self, id: &str) -> Result<Agent> {
         self.0
@@ -159,7 +293,7 @@ impl AgentRegistry {
                 [id],
                 |r| {
                     Ok(Agent {
-                        provider: r.get(0)?,
+                        auth_profile_id: r.get(0)?,
                         instructions: r.get(1)?,
                     })
                 },
@@ -168,7 +302,7 @@ impl AgentRegistry {
     }
     pub fn list(&self) -> Result<Vec<(String, String)>> {
         let db = self.0.db();
-        let mut q = db.prepare("SELECT id,provider FROM agents ORDER BY id")?;
+        let mut q = db.prepare("SELECT a.id,coalesce(json_extract(p.state,'$.name'),'[missing]') FROM agents a LEFT JOIN auth_profiles p ON p.id=a.provider ORDER BY a.id")?;
         Ok(q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?)
     }

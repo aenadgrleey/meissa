@@ -78,6 +78,7 @@ impl State {
                     | Event::Failed(_)
                     | Event::Uncertain(_)
                     | Event::DeliveryUncertain { .. }
+                    | Event::SendStopped
                     | Event::ProviderFailed { .. } => {
                         self.answers.remove(&id);
                     }
@@ -124,6 +125,7 @@ pub fn history(events: impl IntoIterator<Item = Event>) -> Vec<Event> {
             | Event::DeliveryUncertain { .. }
             | Event::Failed(_)
             | Event::Uncertain(_)
+            | Event::SendStopped
             | Event::ProviderFailed { .. }
             | Event::Cancelled => items.push(event),
             _ => {}

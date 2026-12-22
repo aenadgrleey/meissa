@@ -36,7 +36,9 @@ pub(crate) struct Snapshot {
     pub changed: Vec<DialogId>,
     pub dialogs: HashMap<DialogId, Projection>,
     pub availability: ProviderAvailability,
-    pub paused: HashSet<String>,
+    pub paused: HashSet<DialogId>,
+    pub stopped: HashSet<DialogId>,
+    pub profiles: Vec<crate::AuthProfileState>,
 }
 
 impl ProjectionStore {
@@ -48,13 +50,11 @@ impl ProjectionStore {
         ensure!(through >= wake, "Machine projection behind journal");
         let availability = availability(&db)?;
         let mut paused = HashSet::new();
-        let mut agents = db.prepare_cached(
-            "SELECT a.id FROM agents a JOIN provider_pauses p ON p.provider=a.provider",
+        let profiles = super::profiles::states(&db)?;
+        let mut stopped = HashSet::new();
+        let mut binding = db.prepare_cached(
+            "SELECT profile_id FROM segment_bindings WHERE dialog=? AND segment=?",
         )?;
-        for agent in agents.query_map([], |r| r.get(0))? {
-            paused.insert(agent?);
-        }
-
         let mut dialogs = HashMap::new();
         let mut ids = Vec::new();
         let mut scan = cursor.scan.clone().unwrap_or_else(|| Scan {
@@ -85,7 +85,22 @@ impl ProjectionStore {
             scan.after = row.get(2)?;
             let id = scan.dialog.parse()?;
             if row.get::<_, bool>(1)? {
-                dialogs.insert(id, self.projected_dialog(&db, id)?);
+                let projection = self.projected_dialog(&db, id)?;
+                if let Some(segment) = &projection.segment {
+                    let profile_id: String = binding
+                        .query_row([&scan.dialog, &segment.id.to_string()], |row| row.get(0))?;
+                    if availability.get(&profile_id).is_some() {
+                        paused.insert(id);
+                    }
+                    if profiles
+                        .iter()
+                        .find(|s| s.profile_id == profile_id)
+                        .is_none_or(super::profiles::stopped)
+                    {
+                        stopped.insert(id);
+                    }
+                }
+                dialogs.insert(id, projection);
             }
             ids.push(id);
         }
@@ -106,6 +121,8 @@ impl ProjectionStore {
             changed: ids,
             dialogs,
             availability,
+            profiles,
+            stopped,
             paused,
         })
     }

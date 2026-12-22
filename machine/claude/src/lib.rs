@@ -29,14 +29,20 @@ use uuid::Uuid;
 pub struct Provider {
     pub binary: OsString,
     pub home: std::path::PathBuf,
+    pub anthropic_profile_name: Option<String>,
 }
 
 #[async_trait]
 impl dialog_segment::Provider for Provider {
     async fn open(&self, request: OpenSegment<'_>) -> Result<OpenedSegment, ProviderError> {
+        let config = Some((self.home.clone(), self.anthropic_profile_name.clone()));
         let Some(saved) = request.checkpoint else {
-            return fresh(self.binary.clone(), request.context.initial_prompt())
-                .map_err(|_| ProviderError::Unavailable);
+            return fresh(
+                self.binary.clone(),
+                request.context.initial_prompt(),
+                config,
+            )
+            .map_err(|_| ProviderError::Unavailable);
         };
         let id = Uuid::parse_str(saved.native_id).map_err(|_| ProviderError::DeliveryUnknown)?;
         let projects = self
@@ -50,11 +56,12 @@ impl dialog_segment::Provider for Provider {
                 .path()
                 .join(format!("{id}.jsonl"));
             if file.is_file() {
-                return resume_with_binary(
+                return transcript::resume_configured(
                     saved.native_id.into(),
                     &file,
                     self.binary.clone(),
                     saved.cursor.cloned(),
+                    config,
                 )
                 .map_err(|_| ProviderError::DeliveryUnknown);
             }
@@ -68,15 +75,18 @@ pub async fn connect() -> Result<OpenedSegment> {
 }
 
 pub fn connect_with_binary(binary: OsString) -> Result<OpenedSegment> {
-    fresh(binary, String::new())
+    fresh(binary, String::new(), None)
 }
 
-fn fresh(binary: OsString, prompt: String) -> Result<OpenedSegment> {
+type Config = Option<(std::path::PathBuf, Option<String>)>;
+
+fn fresh(binary: OsString, prompt: String, config: Config) -> Result<OpenedSegment> {
     let log = EventLog::new(Uuid::new_v4().to_string());
     Ok(OpenedSegment {
         events: log.subscribe(None)?,
         segment: Box::new(Claude {
             binary,
+            config,
             prompt,
             log,
             state: Default::default(),
@@ -85,6 +95,7 @@ fn fresh(binary: OsString, prompt: String) -> Result<OpenedSegment> {
 }
 
 struct Claude {
+    config: Config,
     prompt: String,
     binary: OsString,
     log: EventLog,
@@ -109,6 +120,7 @@ impl DialogSegment for Claude {
     async fn send(&self, messages: Vec<Message>) -> Result<()> {
         let (stop, mut cancel) = watch::channel(());
         let binary = self.binary.clone();
+        let config = self.config.clone();
         let state = self.state.clone();
         let log = self.log.clone();
         let resume = {
@@ -144,7 +156,7 @@ impl DialogSegment for Claude {
                 biased;
                 _ = cancel.changed() => Event::Cancelled,
                 _ = tokio::time::sleep(Duration::from_secs(180)) => Event::Failed(ProviderError::DeliveryUnknown),
-                output = request(&binary, &log, resume, input_id, &prompt) => match output {
+                output = request(&binary,config, &log, resume, input_id, &prompt) => match output {
                     Ok((id,answer)) => {
                         log.answer(id,answer);
                         Event::Finished
@@ -170,14 +182,39 @@ impl DialogSegment for Claude {
     }
 }
 
+pub fn configure(command: &mut Command, home: &std::path::Path, profile: Option<&str>) {
+    command
+        .env("CLAUDE_CONFIG_DIR", home)
+        .env_remove("ANTHROPIC_PROFILE")
+        .env_remove("ANTHROPIC_API_KEY")
+        .env_remove("ANTHROPIC_AUTH_TOKEN")
+        .env_remove("CLAUDE_CODE_OAUTH_TOKEN");
+    for (key, _) in std::env::vars_os() {
+        if key
+            .as_encoded_bytes()
+            .starts_with(b"MEISSA_OPENAI_API_KEY_")
+        {
+            command.env_remove(key);
+        }
+    }
+    if let Some(name) = profile {
+        command.env("ANTHROPIC_PROFILE", name);
+    }
+}
+
 async fn request(
     binary: &OsStr,
+    config: Config,
     log: &EventLog,
     resume: bool,
     input_id: Uuid,
     prompt: &str,
 ) -> Result<(Uuid, String)> {
-    let mut child = Command::new(binary)
+    let mut command = Command::new(binary);
+    if let Some((home, name)) = config {
+        configure(&mut command, &home, name.as_deref());
+    }
+    let mut child = command
         .args([
             "-p",
             "--safe-mode",

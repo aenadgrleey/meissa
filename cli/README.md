@@ -21,7 +21,7 @@ For an existing signed development setup, run `scripts/macos/setup-signing --upd
 At the prompt, enter one command per line:
 
 ```text
-/provider personal claude
+/profile personal claude
 /agent writer personal Write short answers.
 /agent reviewer personal Look for unsupported claims.
 /new writer
@@ -33,9 +33,24 @@ What did I choose?
 
 Reconnect with `meissa`. Use `/list`, `/use DIALOG_ID` and `/history`. Plain text queues a message. `/cancel` targets the selected dialog's current generation. EOF and `/quit` disconnect this client. `/retry` rechecks uncertain delivery or unblocks failed setup. It never resends an in-flight batch with unknown delivery. Use `/help` for command syntax.
 
-- `/provider NAME claude [EXECUTABLE [CLAUDE_HOME]]` uses the installed Claude Code by default. The home argument locates transcripts only. For a custom profile supply a trusted launcher that selects the same home. Paths must be single tokens. Claude resumes from a completed text transcript with its native ID and the saved cursor. Compaction, branches, external writers and tool records are unsupported.
-- `/provider NAME openai [ACCOUNT]` selects the default or named Codex OAuth registration. The driver only reads existing credentials. The auth library exposes explicit sign-in and sign-out. Older Platform entries remain separate. All OpenAI inference uses [Responses WebSocket](../machine/openai/src/websocket/mod.rs) with `gpt-6.3-astra`. Each provider instance owns up to four connections. Idle connections expire after 60 seconds. The driver rebuilds message roles on a cold start. Native reasoning items are not persisted. Instructions are user text. Only an explicitly enabled [one-shot request](../docs/cli.md#one-shot-exec) can request local execution.
-- Switching from a segment with answers asks its current provider for a summary. The next segment receives only this context plus its own instructions and new messages. A switch can therefore share sensitive information across provider instances. The summary prompt cannot guarantee redaction. An empty segment passes the previous summary through without another call.
+## Auth profiles
+
+Use `/profile personal openai` and `/profile work openai` to register two independent ChatGPT logins. The spelling `/profile NAME codex` selects the same login method. Run `/sign-in personal` and finish the browser flow before starting `/sign-in work`. Meissa opens Zen and listens on loopback port 1455 for up to 15 minutes. Only explicit sign-in opens a browser. A sign-in for an existing login must match the saved user and workspace.
+
+Meissa implements [Codex OAuth](../machine/openai-auth/src/lib.rs) with PKCE and identifies itself as `meissa`. It does not launch Codex or read its home directory. Each login has an immutable Keychain label. The legacy `/provider NAME openai [ACCOUNT]` and `ws` commands still select the default or a named label. Registrations for the same label share one profile. Existing agents and dialogs keep their bindings. Run `/sign-in NAME` once after upgrading from the Platform grant. The old `meissa.openai.direct` entries remain separate and are never sent to the Codex backend.
+
+- `/profile NAME claude [EXECUTABLE [CLAUDE_HOME [ANTHROPIC_PROFILE]]]` sets the same configuration directory and optional Anthropic profile for authentication, inference and transcript recovery. Use trusted executables and single-token paths. Claude Code owns the credentials.
+- `/profile NAME api-key WORK` reads `MEISSA_OPENAI_API_KEY_WORK` from Machine's environment. Only supply the suffix in the command. Signing out disables the profile locally. Remove or rotate the actual key at its source.
+- `/list` shows status, known usage windows, reset times and the last successful check. `/refresh` requests all eligible profiles. `/refresh work` requests one. Checks run asynchronously and the reply shows the current snapshot. Use `/list` again to see the result.
+- `/rename-profile OLD NEW` preserves the ID and credentials. `/sign-out NAME` removes local ChatGPT credentials or calls Claude Code logout. `/delete-profile NAME` removes the profile and its aliases from active use while retaining credentials and dialog history. Sign out first if you also want to remove the login.
+- `/bind AGENT PROFILE` changes the default for future segments and explicitly repairs missing bindings for that agent. Existing valid segments keep their original profile. Reusing a deleted name never repairs bindings automatically.
+
+Machine checks every five minutes and at each reported reset time, even with no open dialog. Coincident checks share one operation. Failed checks preserve the previous snapshot. ChatGPT profiles use the same workspace for inference and [usage checks](../machine/orchestrator/src/auth/codex.rs). Machine reads `GET https://chatgpt.com/backend-api/wham/usage`. The main `rate_limit.allowed` flag controls sending. Percentages and additional feature windows are for display. API keys and Claude auth status do not supply usage windows here.
+
+## Sending messages
+
+- All OpenAI inference uses [Responses WebSocket](../machine/openai/src/websocket/mod.rs) with `gpt-6.3-astra`. ChatGPT uses `wss://chatgpt.com/backend-api/codex/responses`. API keys use `wss://api.openai.com/v1/responses`. The driver never retries credentials on a different host. The Codex backend and OAuth flow can change independently of the public Platform API. Each OpenAI profile owns up to four connections. Idle connections expire after 60 seconds. The driver rebuilds message roles on a cold start. Native reasoning items are not persisted. Instructions are user text. Only an explicitly enabled [one-shot request](../docs/cli.md#one-shot-exec) can request local execution.
+- Switching from a segment with answers asks its current provider for a summary. The next segment receives only this context plus its own instructions and new messages. A switch can therefore share sensitive information across profiles. The summary prompt cannot guarantee redaction. An empty segment passes the previous summary through without another call.
 
 ## How the CLI talks to Machine
 
@@ -43,11 +58,11 @@ The [host](src/host.rs) starts one [MachineOrchestrator](../machine/orchestrator
 
 | Input or output | Path |
 | --- | --- |
-| `/provider`, `/agent` | Write directly through the local registries. |
+| `/provider`, `/agent` | Register profiles or agents locally. |
 | `/new`, plain text, `/switch`, `/cancel`, `/retry`, `/resume` | Append a durable command. The orchestrator projects the new journal records and selects effects. |
 | Streaming text | The driver emits `AnswerDelta` on `live()`. The CLI checks its cause against the current answer start before printing. |
 | Final answer and feedback | The executor commits the outcome to SQLite. The CLI follows its own sequence and prints any missing answer suffix or feedback. |
-| `/list` | Scan the journal once in pages for dialog creation and provider availability. |
+| `/list` | Read the SQLite projections and apply recipient filters. |
 | `/use` | Check the dialog index. Selection affects input only. |
 | `/history` | Read pages for the selected dialog and print its entire history. Show agent changes when switches take effect. |
 | `/quit` or EOF | Disconnect this client. Ctrl+C in the terminal also disconnects. Use `/cancel` to stop a generation. |
@@ -56,9 +71,10 @@ A local one-second tick checks provider deadlines in memory. The CLI sees a comm
 
 ## Failure handling
 
-The [store](../machine/orchestrator/src/store/projections.rs) saves provider pauses, dialog state and queue references with each journal write. The first launch after upgrading builds these projections from existing events. Later launches read pending work directly from SQLite. [Policy](../machine/orchestrator/src/policy.rs) distinguishes provider-wide failures from dialog-specific failures. Queued messages stay in order during a pause. A pause applies to one registered provider name. Aliases for the same account are not linked. Already active requests can finish. There is no implicit switch to another account.
+The [store](../machine/orchestrator/src/store/projections.rs) saves provider pauses, dialog state and queue references with each journal write. The first launch after upgrading builds these projections from existing events. Later launches read pending work directly from SQLite. [Policy](../machine/orchestrator/src/policy.rs) distinguishes provider-wide failures from dialog-specific failures. Queued messages stay in order during a pause. Aliases share a profile, its connection pool and its pauses. Already active requests can finish. There is no implicit switch to another account.
 
-- A sign-in failure, exhausted quota, throttling or an unavailable provider pauses new sends across its dialogs. A future reset timestamp or positive retry delay schedules resumption. Otherwise `/resume NAME` explicitly releases all queues on that instance. A plain HTTP 429 carries no reset information here.
+- A missing login or a usage limit stops new sends. A pending answer can finish. A reset triggers a check. A stopped dialog requires `/retry` even after the profile becomes available. Use `/resume NAME` to clear an indefinite refusal once you know the account is ready.
+- Transient throttling with an explicit positive retry delay retains its timer. An unavailable provider or throttling without a delay needs manual resumption.
 - Context overflow and unclassified errors block that dialog until `/retry`. A queued switch stays behind earlier messages. Manual intervention may be necessary if the current agent cannot summarize.
 - Uncertain delivery retains the dispatch checkpoint. Restart and `/retry` only reconcile it. The orchestrator can recover Claude text transcripts but cannot prove delivery after a lost OpenAI response.
 - OpenAI WebSocket and Claude Code emit [typed failures](../machine/dialog-segment/src/error.rs) on the segment stream. Queue policy consumes the event directly. The original [fixture suite](../experiments/provider-failures/README.md) is independent of this CLI.

@@ -165,6 +165,11 @@ fn observe(pending: &mut HashMap<String, Pending>, envelope: Envelope) -> Result
                 failed = true;
                 json!({"type":"error","error":error,"retry_at":retry_at})
             }
+            Event::SendStopped if job.submitted => {
+                done = true;
+                failed = true;
+                json!({"type":"error","error":"SendStopped"})
+            }
             Event::DeliveryUncertain { .. } if job.submitted => {
                 done = true;
                 failed = true;

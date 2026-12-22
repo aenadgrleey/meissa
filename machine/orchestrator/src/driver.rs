@@ -56,7 +56,7 @@ impl Work {
             last_answer: p.last_answer,
             instructions: agent.instructions,
             summary,
-            provider_id: agent.provider,
+            provider_id: agent.auth_profile_id,
             recovery: p.flight.as_ref().map(|f| f.start),
         })
     }

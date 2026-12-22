@@ -274,6 +274,7 @@ dependencies = [
  "dialog-events",
  "dialog-segment",
  "futures-util",
+ "meissa-openai-auth",
  "provider-tests",
  "rusqlite",
  "rustix",

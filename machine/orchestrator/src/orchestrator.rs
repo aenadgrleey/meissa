@@ -13,13 +13,21 @@ pub struct MachineOrchestrator {
     store: MachineStore,
     scheduling: SchedulingState,
     executor: DialogExecutor,
+    auth: crate::auth::AuthJobs,
 }
 
 impl MachineOrchestrator {
     pub fn new(store: MachineStore) -> Self {
+        Self::with_auth(store, std::sync::Arc::new(crate::LocalAuth))
+    }
+
+    pub fn with_auth(store: MachineStore, auth: std::sync::Arc<dyn crate::AuthProvider>) -> Self {
+        let mut executor = DialogExecutor::new(store.clone());
+        executor.providers.auth = auth.clone();
         Self {
+            auth: crate::auth::AuthJobs::new(auth),
             scheduling: SchedulingState::new(&store),
-            executor: DialogExecutor::new(store.clone()),
+            executor,
             store,
         }
     }
@@ -29,10 +37,15 @@ impl MachineOrchestrator {
         let mut ticks = clock::ticks();
         while let Some(input) = self.next_input(&shutdown, &mut ticks).await? {
             let state = self.update(input)?;
-            for effect in decide(state) {
+            let now = state.now;
+            let effects = decide(state);
+            self.auth
+                .dispatch(&self.store, self.scheduling.profiles(), now)?;
+            for effect in effects {
                 self.execute(effect)?;
             }
         }
+        self.auth.drain().await?;
         self.executor.drain().await
     }
 
@@ -45,6 +58,7 @@ impl MachineOrchestrator {
             // Drain committed records before shutdown or a time-based decision.
             biased;
             seq = self.scheduling.changed() => Ok(Some(Input::JournalChanged { last_seq: seq? })),
+            _ = self.store.auth.notified() => Ok(Some(Input::Tick(clock::now_ms()?))),
             _ = shutdown.cancelled(), if self.executor.is_idle() => Ok(None),
             _ = ticks.tick() => Ok(Some(Input::Tick(clock::now_ms()?))),
         }

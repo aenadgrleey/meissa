@@ -55,8 +55,8 @@ impl MachineStore {
         let provider: String = self
             .db()
             .query_row(
-                "SELECT a.provider FROM events e JOIN agents a ON a.id=coalesce(
-              json_extract(e.payload,'$.Switch.agent'),json_extract(e.payload,'$.Created.agent'))
+                "SELECT b.profile_id FROM events e JOIN segment_bindings b ON b.dialog=e.dialog AND b.segment=coalesce(
+              json_extract(e.payload,'$.Switch.id'),json_extract(e.payload,'$.Created.id'))
              WHERE e.dialog=? ORDER BY e.seq DESC LIMIT 1",
                 [dialog.to_string()],
                 |r| r.get(0),
@@ -64,7 +64,7 @@ impl MachineStore {
             .context("Unknown dialog")?;
         ensure!(
             !matches!(
-                ProviderRegistry::open(self.clone()).get(&provider)?,
+                ProviderRegistry::open(self.clone()).by_id(&provider)?,
                 ProviderConfig::Claude { .. }
             ),
             "Exec requires an OpenAI agent"

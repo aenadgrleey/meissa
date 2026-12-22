@@ -8,7 +8,7 @@ The [CLI design](cli.md) runs Shared Core and a Machine node in the `--machine` 
 
 ## C4 levels 1 and 2: context and containers
 
-The user talks to Meissa. Meissa sends context to an LLM provider and runs approved commands on the user's Mac. The host owns SQLite. Each client runs in a separate process. Credentials stay in Keychain. The Server, sync and Android belong to the [wider system](architecture.md) and do not participate in this milestone.
+The user talks to Meissa. Meissa sends context to an LLM provider and runs approved commands on the user's Mac. The host owns SQLite. Each client runs in a separate process. Meissa handles Codex OAuth directly and stores ChatGPT credentials in Keychain. The same workspace supplies the Responses WebSocket and usage checks. Claude Code manages its own sign-ins. API keys come from the Machine environment. The Server, sync and Android belong to the [wider system](architecture.md) and do not participate in this milestone.
 
 ```mermaid
 flowchart TB
@@ -89,7 +89,7 @@ The [Machine orchestrator](../machine/orchestrator/README.md) commits `AnswerSta
 
 ### Provider extensibility
 
-An agent selects a configured provider instance by stable ID. Multiple instances can use the same driver with different accounts. Keep driver lookup in the provider registry and account settings, credentials and native history formats inside the adapter. The orchestrator uses the segment contract and declared capabilities. Adding a driver should require no changes to dialog scheduling or the event log.
+An agent selects an AuthProfile by stable ID. Each segment captures that choice. Multiple profiles can use the same driver with different accounts. Keep driver lookup in the provider registry and account settings, credentials and native history formats inside the adapter. The orchestrator uses the segment contract and declared capabilities. Adding a driver should require no changes to dialog scheduling or the event log.
 
 Each OpenAI instance owns a [WebSocket pool](../machine/openai/src/websocket/pool.rs). It uses the segment ID to select an idle connection and checks the saved cursor and native ID before continuing. The provider handles connection loss and the scope of `previous_response_id`. The orchestrator never sees sockets or response IDs.
 

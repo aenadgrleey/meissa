@@ -6,7 +6,13 @@ use tokio::time::{Instant, Interval, MissedTickBehavior, interval_at};
 
 pub(crate) fn ticks() -> Interval {
     let period = Duration::from_secs(1);
-    let mut ticks = interval_at(Instant::now() + period, period);
+    // Provider resets are integral Unix seconds. Align the first tick to the
+    // next boundary instead of inheriting the Machine startup offset.
+    let elapsed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let first = Instant::now() + period - Duration::from_nanos(elapsed.subsec_nanos().into());
+    let mut ticks = interval_at(first, period);
     // After a slow pass deliver one current tick, then wait a full period.
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     ticks

@@ -1,6 +1,7 @@
 //! Temporary line-oriented view. Only this adapter knows about slash commands and stdout.
 use anyhow::{Context, Result, bail};
 use dialog_orchestrator::{Event, ProviderError, pauses_provider};
+use meissa_interactive::ProfileCommand;
 use meissa_interactive::{Change, Directory, Intent, Registration, Reply, State, View};
 use std::{
     io::{self, BufRead, Write},
@@ -10,16 +11,24 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 pub const HELP: &str = "Commands
-/provider NAME claude [EXECUTABLE [CLAUDE_HOME]]
+/profile NAME openai          independent ChatGPT login via Codex OAuth
+/profile NAME claude [EXECUTABLE [CLAUDE_HOME [ANTHROPIC_PROFILE]]]
+/profile NAME api-key KEY_NAME  read MEISSA_OPENAI_API_KEY_KEY_NAME
+/sign-in NAME                 start interactive sign-in
+/sign-out NAME                sign out of this profile
+/refresh [NAME]               check one or all profiles
+/rename-profile NAME NEW_NAME
+/delete-profile NAME          leave agents unbound
+/bind AGENT PROFILE           explicitly change an agent's profile
 /provider NAME openai [ACCOUNT]   ChatGPT WebSocket, default or named account
-/agent NAME PROVIDER [instructions]
+/agent NAME PROFILE [instructions]
 /list                         show providers, agents and dialogs
 /new AGENT                    create and select a dialog
 /use DIALOG_ID                select an existing dialog
 /switch AGENT                 summarize with current agent and share summary
 /cancel                       cancel current generation
 /retry                        retry a dialog or reconcile uncertain delivery
-/resume PROVIDER              resume all queues paused on this provider
+/resume PROFILE               clear a provider pause. Stopped dialogs need /retry
 /history                      show selected dialog
 /quit                         disconnect this terminal
 Plain text queues a message. Live requests consume provider usage.";
@@ -59,7 +68,27 @@ impl PlainTerminal<io::Stdout> {
 fn parse(line: &str) -> Result<Intent> {
     let args = line.split_whitespace().collect::<Vec<_>>();
     Ok(match args.as_slice() {
-        ["/provider", name, "claude", rest @ ..] if rest.len() <= 2 => {
+        ["/profile", name, "openai" | "codex"] => Intent::Register(Registration::OpenAi {
+            name: name.to_string(),
+            account: Some(Uuid::new_v4().to_string()),
+        }),
+        ["/profile", name, "api-key", key] => Intent::Register(Registration::OpenAiApiKey {
+            name: name.to_string(),
+            key_name: key.to_string(),
+        }),
+        ["/sign-in", name] => Intent::Profile(ProfileCommand::SignIn(name.to_string())),
+        ["/sign-out", name] => Intent::Profile(ProfileCommand::SignOut(name.to_string())),
+        ["/refresh", names @ ..] if names.len() <= 1 => Intent::Profile(ProfileCommand::Refresh(
+            names.first().map(|n| n.to_string()),
+        )),
+        ["/rename-profile", name, new] => {
+            Intent::Profile(ProfileCommand::Rename(name.to_string(), new.to_string()))
+        }
+        ["/delete-profile", name] => Intent::Profile(ProfileCommand::Delete(name.to_string())),
+        ["/bind", agent, name] => {
+            Intent::Profile(ProfileCommand::Bind(agent.to_string(), name.to_string()))
+        }
+        ["/provider" | "/profile", name, "claude", rest @ ..] if rest.len() <= 3 => {
             let binary = rest.first().copied().unwrap_or("claude").into();
             let home = rest
                 .get(1)
@@ -71,6 +100,7 @@ fn parse(line: &str) -> Result<Intent> {
                 name: name.to_string(),
                 binary,
                 home,
+                anthropic_profile_name: rest.get(2).map(|n| n.to_string()),
             })
         }
         ["/provider", name, "openai" | "ws", labels @ ..] if labels.len() <= 1 => {
@@ -115,20 +145,52 @@ impl<W: Write> PlainTerminal<W> {
 
     fn directory(&mut self, list: Directory) -> io::Result<()> {
         for p in list.providers {
-            let name = p.name;
-            if let Some((error, until)) = p.paused {
+            let state = p.auth;
+            let kind = if p.openai { "OpenAI" } else { "Claude Code" };
+            let who = state
+                .account
+                .as_ref()
+                .and_then(|a| a.email.as_deref().or(a.display_name.as_deref()))
+                .unwrap_or("");
+            writeln!(
+                self.out,
+                "Profile {} ({kind}) {:?} {} {}{}",
+                p.name,
+                state.status,
+                safe(who),
+                safe(state.plan.as_deref().unwrap_or("")),
+                if p.refreshing { " checking" } else { "" }
+            )?;
+            if let Some(at) = state.last_checked_at {
                 writeln!(
                     self.out,
-                    "Provider {name} paused: {error:?}, resume at {until:?} or /resume {name}"
+                    "  Last checked at {} UTC (Unix seconds)",
+                    at / 1000
                 )?;
-            } else if p.openai {
+            }
+            if let Some(error) = state.last_error {
+                writeln!(self.out, "  {error:?}. Showing last known values")?;
+            }
+            if state.usage_allowed == Some(false) {
+                writeln!(self.out, "  Sending stopped by usage limit")?;
+            }
+            if !state.limits_available {
+                writeln!(self.out, "  Quota snapshot unavailable")?;
+            }
+            for limit in state.limits {
+                let reset = limit
+                    .resets_at
+                    .map_or_else(|| "unknown".into(), |t| t.to_string());
                 writeln!(
                     self.out,
-                    "Provider {name} (OpenAI WebSocket, account {})",
-                    safe(p.account.as_deref().unwrap_or("[original]"))
+                    "  {} used {}%, reset {}",
+                    safe(&limit.name),
+                    limit.used_percent,
+                    reset
                 )?;
-            } else {
-                writeln!(self.out, "Provider {name}")?;
+            }
+            if let Some((error, _)) = p.paused {
+                writeln!(self.out, "  Paused {error:?}")?;
             }
         }
         for (a, p) in list.agents {
@@ -202,7 +264,13 @@ impl<W: Write> PlainTerminal<W> {
                         error,
                         retry_at,
                     } => {
-                        let action = if pauses_provider(&error) {
+                        let action = if matches!(
+                            error,
+                            ProviderError::UsageLimitReached { .. }
+                                | ProviderError::AuthenticationRequired
+                        ) {
+                            "Sending stopped. Check /list and use /retry when ready".into()
+                        } else if pauses_provider(&error) {
                             format!("Provider paused. /resume {provider} resumes all its queues")
                         } else if matches!(error, ProviderError::DeliveryUnknown) {
                             "Delivery uncertain. /retry checks history only".into()
@@ -214,6 +282,10 @@ impl<W: Write> PlainTerminal<W> {
                             writeln!(self.out, "Automatic resume at Unix time {at}")?;
                         }
                     }
+                    Event::SendStopped => writeln!(
+                        self.out,
+                        "[{short}] Sending stopped. Check /list and use /retry"
+                    )?,
                     Event::ResumeProvider(name) => writeln!(self.out, "Provider {name} resumed")?,
                     Event::Cancelled => writeln!(self.out, "[{short}] Cancelled")?,
                     _ => {}

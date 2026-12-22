@@ -1,5 +1,6 @@
 //! The single write boundary for the Machine journal and its projections.
 mod events;
+pub(crate) mod profiles;
 mod projections;
 mod snapshot;
 
@@ -23,6 +24,7 @@ use uuid::Uuid;
 
 #[derive(Clone)]
 pub struct MachineStore {
+    pub(crate) auth: crate::auth::Requests,
     pub(crate) exec: crate::exec::Registry,
     journal: EventStore,
     projections: ProjectionStore,
@@ -50,14 +52,17 @@ impl MachineStore {
         let journal = EventStore::new(db, machine_id);
         let last = journal.last_seq()?;
         let projections = ProjectionStore::open(journal.clone(), last)?;
-        Ok(Self {
+        let store = Self {
+            auth: Default::default(),
             journal,
             projections,
             changes: watch::channel(last).0,
             exec: Default::default(),
             owner: Default::default(),
             live: broadcast::channel(512).0,
-        })
+        };
+        store.import_profiles()?;
+        Ok(store)
     }
 
     /// Read committed records. Writes always go through the Machine transaction.
@@ -148,10 +153,10 @@ impl MachineStore {
     ) -> Result<()> {
         let provider = crate::AgentRegistry::open(self.clone())
             .get(&segment.agent)?
-            .provider;
+            .auth_profile_id;
         ensure!(
             !matches!(
-                crate::ProviderRegistry::open(self.clone()).get(&provider)?,
+                crate::ProviderRegistry::open(self.clone()).by_id(&provider)?,
                 crate::ProviderConfig::Claude { .. }
             ),
             "Claude Code does not support imported history"
@@ -172,13 +177,10 @@ impl MachineStore {
             event.kind() == Kind::Command,
             "Only commands can be appended by clients"
         );
-        if let Event::ResumeProvider(name) = &event {
+        let mut event = event;
+        if let Event::ResumeProvider(name) = &mut event {
             ensure!(dialog.is_nil(), "Provider resume must be global");
-            ensure!(
-                tx.prepare_cached("SELECT 1 FROM providers WHERE id=?")?
-                    .exists([name])?,
-                "Unknown provider"
-            );
+            *name = profiles::resolve(&tx, name)?;
         } else {
             ensure!(!dialog.is_nil(), "Missing dialog ID");
             let exists = ProjectionStore::contains(&tx, dialog)?;
@@ -191,8 +193,8 @@ impl MachineStore {
                 Event::Created(segment) | Event::Switch(segment) => {
                     ensure!(!segment.id.is_nil(), "Missing segment ID");
                     ensure!(
-                        tx.prepare_cached("SELECT 1 FROM agents WHERE id=?")?
-                            .exists([&segment.agent])?,
+                        tx.execute("INSERT INTO segment_bindings SELECT ?,?,id,provider,instructions FROM agents WHERE id=?",
+                            rusqlite::params![dialog.to_string(),segment.id.to_string(),segment.agent])?==1,
                         "Unknown agent"
                     );
                 }
@@ -204,7 +206,19 @@ impl MachineStore {
             }
         }
         EventStore::seed(&tx, dialog, turns)?;
-        let (seq, _) = self.insert(&tx, dialog, event.into())?;
+        let queued_while_stopped=matches!(event,Event::Message(..)) && tx.prepare_cached(
+            "SELECT 1 FROM dialog_states WHERE dialog=? AND json_extract(state,'$.blocked')=1 AND json_extract(state,'$.flight') IS NULL"
+        )?.exists([dialog.to_string()])?;
+        let (mut seq, cause) = self.insert(&tx, dialog, event.into())?;
+        if queued_while_stopped {
+            seq = self
+                .insert(
+                    &tx,
+                    dialog,
+                    Entry::from(Event::SendStopped).caused_by(cause),
+                )?
+                .0;
+        }
         self.publish(tx, seq)?;
         Ok(seq)
     }

@@ -48,6 +48,10 @@ pub struct Projection {
     pub accepted_cancel: Option<EventId>,
     pub flight: Option<Flight>,
     pub blocked: bool,
+    // A queued send encountered a closed profile while a reply was in flight.
+    // Finishing that reply or refreshing the profile must not release the queue.
+    #[serde(default)]
+    pub stop_pending: bool,
     pub last_answer: i64,
     pub switched: bool,
 }
@@ -164,9 +168,18 @@ impl Projection {
                 if !matches!(error, crate::ProviderErrorKind::DeliveryUnknown) {
                     self.flight = None;
                 }
-                self.blocked = !crate::policy::shared(&error);
+                self.blocked = !crate::policy::shared(&error)
+                    || matches!(
+                        error,
+                        crate::ProviderError::UsageLimitReached { .. }
+                            | crate::ProviderError::AuthenticationRequired
+                    );
             }
-            Event::ResumeProvider(_) => {}
+            Event::SendStopped => {
+                self.blocked = true;
+                self.stop_pending = false;
+            }
+            Event::AuthProfile(_) | Event::ResumeProvider(_) => {}
             Event::Cancelled | Event::Failed(_) => {
                 if let Some(f) = self.flight.take() {
                     if f.batch.summary_for.is_some() {
@@ -183,7 +196,10 @@ impl Projection {
             | Event::CommandRejected { .. }
             | Event::CommandFailed { .. } => {}
             Event::DeliveryUncertain { .. } | Event::Uncertain(_) => self.blocked = true,
-            Event::Retry => self.blocked = false,
+            Event::Retry => {
+                self.blocked = false;
+                self.stop_pending = false;
+            }
             // Legacy cancellations have no causal feedback and cannot target new work.
             Event::Cancel if record.envelope.created_at != 0 => self.pending_cancels.push(id),
             Event::Cancel => {}
@@ -217,6 +233,7 @@ impl Projection {
         self.last_answer = 0;
         self.last_answer_id = None;
         self.switched = true;
+        self.stop_pending = false;
         self.blocked = false;
         Ok(QueueChange::Switch(record.seq))
     }

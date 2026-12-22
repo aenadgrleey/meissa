@@ -59,7 +59,7 @@ Before the start is durable the driver cannot send. After the start, a crash req
 | `unfinished` | The projection still holds an answer or summary start awaiting a result. |
 | `startup` | This is the initial scan of pending work. |
 | `has_answer` | The active segment has a last answer UUID. A switch clears it. |
-| `provider_paused` | The active agent uses a provider instance with a shared pause. |
+| `provider_paused` | The segment uses a profile with a shared pause. |
 
 The Machine reads each page and its queue references under the exclusive connection lock. It releases that lock before inspecting live tasks. The executor loads message text and completed turns for the selected segment on demand.
 
@@ -73,6 +73,7 @@ The Machine reads each page and its queue references under the exclusive connect
 | An unfinished attempt exists and this is startup or the dialog is unblocked | `[Reconcile]` |
 | The dialog is blocked or the queue is empty | `[]` |
 | The first command is a switch and the segment has no answer | `[Switch(command_id)]` |
+| The profile is missing, needs sign-in or has exhausted its allowance | `[Stop]` |
 | The provider is paused | `[]` |
 | The first command is a switch | `[Summarize(command_id)]` |
 | The first command is a message | `[Send(message_ids)]` |
@@ -107,7 +108,7 @@ The current command targets the live task when Machine handles it, including whi
 
 The [Machine clock](../machine/orchestrator/src/clock.rs) emits a local tick every second. The loop polls one Tokio interval with `MissedTickBehavior::Delay`. After a slow pass it samples the current Unix time once and waits a full second before ticking again. Ticks never enter SQLite, publication or replay. They leave the journal cursor unchanged.
 
-The projection converts the tick timestamp from milliseconds to the seconds used by provider deadlines. The loop prioritizes committed journal changes over ticks and checks deadlines on journal updates too. When a pause expires, `decide` selects `ResumeProvider`. The store checks that the deadline still matches before appending the command. A later or indefinite pause invalidates the old timer. An indefinite pause requires an explicit resume.
+The projection converts the tick timestamp from milliseconds to the seconds used by provider deadlines. The loop prioritizes committed journal changes over ticks and checks deadlines on journal updates too. When a temporary throttle expires, `decide` selects `ResumeProvider`. The store checks that the deadline still matches before appending the command. A later or indefinite pause invalidates the old timer. An indefinite pause requires an explicit resume.
 
 ## SQLite storage and recovery
 
@@ -115,8 +116,15 @@ The projection converts the tick timestamp from milliseconds to the seconds used
 
 - `dialog_states` stores the active segment, selected attempt, cancellation state, blocking flag and journal references. It indexes work at startup and changes after each scan.
 - `pending_commands` stores ordered message and switch references. `dialog_history` groups completed inputs with their answer. A switch clears those history references. The journal retains the original content.
-- `provider_pauses` keeps the strongest current pause per instance. `pause_sources` retains source references so the CLI can apply recipient checks before combining failures. A public resume clears the corresponding references.
+- `provider_pauses` keeps the strongest current pause per profile. `pause_sources` retains source references so the CLI can apply recipient checks before combining failures. A public resume clears the corresponding references.
 
 Opening a current database reads the projection version and sequence. Missing or incompatible projections rebuild from the journal in transactions of up to 256 records. Opening an interrupted build resumes after the last committed page. Dispatch starts only after the projections catch up.
 
 On startup the scheduler scans dialogs with outstanding work in creation order. Subsequent scans use the last update sequence and dialog ID. Each scan fixes an upper bound and reads up to 128 dialogs at a time. The ID breaks ties when a provider resume wakes several dialogs at the same revision. A write during a scan triggers another pass, even if the notification arrives before the scheduler waits.
+
+
+## Auth checks
+
+The same Machine loop checks each projected profile on ticks, journal changes and explicit requests. A profile becomes due five minutes after the last attempt or at the first reported reset after that attempt. A request in progress owns the profile until its result commits. The runtime reservation disappears on restart. The next pass catches overdue windows. A failed check records a safe category and preserves the last successful values.
+
+The local journal stores profile facts with their own profile ID. A provider rejection updates both the dialog and the profile in one transaction. SQLite stores credential locators separately. Segment bindings capture the profile and instructions when a dialog or switch command is accepted. A reset never generates a dialog retry. If an allowance runs out during an answer, the selected batch can finish and unsent input stays stopped until an explicit retry.

@@ -28,6 +28,7 @@ async fn restart_preserves_a_segment_and_switch_passes_only_the_summary() -> Res
         "local",
         ProviderConfig::Claude {
             binary: server.launcher().into(),
+            anthropic_profile_name: None,
             home: server.path().join("profile"),
         },
     )?;
@@ -238,7 +239,13 @@ async fn peer_notification_keeps_its_addresses_across_restart() -> Result<()> {
     assert_eq!(store.machine_id(), owner);
     drain(store.clone()).await?;
     let mut log = store.journal().since(0)?;
-    assert_eq!(log.len(), 1);
+    assert_eq!(log.len(), 2);
+    assert!(
+        log[0]
+            .envelope
+            .for_publication(Recipient::Machine(a))
+            .is_none()
+    );
     let e = log.pop().unwrap().envelope;
     assert_eq!(e.id, event_id);
     assert_eq!(e.event.scope(), [Scope::OwnerMachine, Scope::OtherMachines]);

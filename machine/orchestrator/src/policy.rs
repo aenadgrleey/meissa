@@ -38,7 +38,7 @@ pub fn failure(provider: String, error: ProviderError, at: i64) -> Event {
         ProviderError::RateLimited {
             retry_after: Some(delay),
         } if *delay > 0 => i64::try_from(*delay).ok().and_then(|s| at.checked_add(s)),
-        ProviderError::UsageLimitReached { resets_at } => resets_at.filter(|t| *t > at),
+
         _ => None,
     };
     Event::ProviderFailed {
@@ -83,6 +83,9 @@ impl ProviderAvailability {
     pub(crate) fn next(&self) -> Option<(&str, i64)> {
         self.0
             .iter()
+            // Old journals may have stored a resume deadline for a usage
+            // rejection. Only transient throttles permit timed resumption.
+            .filter(|(_, (error, _))| matches!(error, ProviderError::RateLimited { .. }))
             .filter_map(|(id, (_, until))| Some((id.as_str(), (*until)?)))
             .min_by_key(|(_, t)| *t)
     }

@@ -11,6 +11,7 @@ pub(crate) enum DialogEffect {
     Cancel(EventId),
     FailCancel(EventId),
     Reconcile,
+    Stop,
     Switch(EventId),
     Summarize(EventId),
     Send(Vec<Uuid>),
@@ -91,6 +92,7 @@ fn decide_dispatch<'a>(
     let first = pending.peek()?;
     match &first.command {
         Command::Switch(_) if !state.has_answer => Some(DialogEffect::Switch(first.id)),
+        _ if state.send_stopped => Some(DialogEffect::Stop),
         _ if state.provider_paused => None,
         Command::Switch(_) => Some(DialogEffect::Summarize(first.id)),
         Command::Message(..) => {

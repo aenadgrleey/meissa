@@ -16,6 +16,16 @@ pub fn resume_with_binary(
     binary: OsString,
     after: Option<Cursor>,
 ) -> Result<OpenedSegment> {
+    resume_configured(id, path, binary, after, None)
+}
+
+pub(super) fn resume_configured(
+    id: DialogSegmentId,
+    path: &Path,
+    binary: OsString,
+    after: Option<Cursor>,
+    config: Config,
+) -> Result<OpenedSegment> {
     let log = EventLog::new(id);
     let file = std::fs::File::open(path).context("Missing Claude transcript")?;
     let pending = restore(&log, BufReader::new(file))?;
@@ -24,6 +34,7 @@ pub fn resume_with_binary(
         segment: Box::new(Claude {
             prompt: String::new(),
             binary,
+            config,
             log,
             state: Arc::new(Mutex::new(State {
                 resume: true,

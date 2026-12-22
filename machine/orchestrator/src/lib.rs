@@ -1,5 +1,11 @@
 //! Machine scheduling and recovery. Clients append commands to MachineStore
 //! and follow its committed log. A single orchestrator owns all dispatch decisions.
+mod auth;
+pub use auth::{AuthAccess, AuthAction, AuthProvider, LocalAuth, UsageSnapshot};
+pub use dialog_events::{
+    Account, AuthError, AuthProfileEvent, AuthProfileId, AuthProfileState, AuthStatus, LimitSource,
+    UsageLimit,
+};
 mod clock;
 mod decide;
 mod driver;
@@ -23,7 +29,7 @@ pub use dialog_events::{
 pub use orchestrator::MachineOrchestrator;
 pub use policy::ProviderAvailability as Pauses;
 pub use policy::{ProviderAvailability, shared as pauses_provider};
-pub use registry::{Agent, AgentRegistry, ProviderConfig, ProviderRegistry};
+pub use registry::{Agent, AgentRegistry, AuthProfile, ProviderConfig, ProviderRegistry};
 pub use store::{Event, EventStore, MachineStore, ProjectionStore, Record, Segment};
 
 #[cfg(test)]

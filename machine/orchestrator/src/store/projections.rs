@@ -9,10 +9,14 @@ use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 // Bump when the reducer or the serialized state changes. Rebuild only derived data.
-const VERSION: i64 = 1;
+const VERSION: i64 = 2;
 const SCHEMA: &str = "
     CREATE TABLE projection_progress (
         singleton INTEGER PRIMARY KEY CHECK(singleton=1), version INTEGER NOT NULL, seq INTEGER NOT NULL);
+    CREATE TABLE auth_profiles (
+        id TEXT PRIMARY KEY, state TEXT NOT NULL, revision INTEGER NOT NULL);
+    CREATE TABLE profile_names (name TEXT PRIMARY KEY, profile_id TEXT NOT NULL);
+    CREATE INDEX profile_aliases ON profile_names(profile_id);
     CREATE TABLE dialog_states (
         dialog TEXT PRIMARY KEY, created_seq INTEGER NOT NULL, updated_seq INTEGER NOT NULL,
         has_work INTEGER NOT NULL, state TEXT NOT NULL);
@@ -70,9 +74,9 @@ impl ProjectionStore {
         let mut db = self.journal.db();
         let count: i64 = db.query_row(
             "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN
-                ('projection_progress','dialog_states','pending_commands','dialog_history','provider_pauses','pause_sources')",
+                ('projection_progress','dialog_states','pending_commands','dialog_history','provider_pauses','pause_sources','auth_profiles','profile_names')",
             [], |r| r.get(0))?;
-        let progress = if count == 6 {
+        let progress = if count == 8 {
             db.query_row(
                 "SELECT version,seq FROM projection_progress WHERE singleton=1",
                 [],
@@ -88,6 +92,8 @@ impl ProjectionStore {
                 let tx = db.transaction()?;
                 tx.execute_batch(
                     "
+                    DROP TABLE IF EXISTS profile_names;
+                    DROP TABLE IF EXISTS auth_profiles;
                     DROP TABLE IF EXISTS pending_commands;
                     DROP TABLE IF EXISTS dialog_history;
                     DROP TABLE IF EXISTS dialog_states;
@@ -122,7 +128,36 @@ impl ProjectionStore {
 
     pub(super) fn apply(&self, tx: &Transaction<'_>, record: Record) -> Result<()> {
         let seq = record.seq;
+        super::profiles::apply(tx, &record)?;
+        let affected = match &record.envelope.event {
+            Event::AuthProfile(f) => Some(f.profile_id()),
+            Event::ProviderFailed {
+                provider,
+                error:
+                    crate::ProviderError::UsageLimitReached { .. }
+                    | crate::ProviderError::AuthenticationRequired,
+                ..
+            } => Some(provider.as_str()),
+            _ => None,
+        };
+        if let Some(id) = affected
+            && super::profiles::read(tx, id)?
+                .as_ref()
+                .is_none_or(super::profiles::stopped)
+        {
+            // Only latch unsent input. The selected prefix still owns its reply.
+            tx.execute(
+                "UPDATE dialog_states SET updated_seq=?,
+                state=json_set(state,'$.stop_pending',json('true'))
+                WHERE has_work=1 AND (dialog,json_extract(state,'$.segment.id')) IN
+                (SELECT dialog,segment FROM segment_bindings WHERE profile_id=?)
+                AND EXISTS (SELECT 1 FROM pending_commands q WHERE q.dialog=dialog_states.dialog
+                    AND q.seq>coalesce(json_extract(state,'$.flight.batch.inputs[#-1]'),0))",
+                params![seq, id],
+            )?;
+        }
         match &record.envelope.event {
+            Event::AuthProfile(_) => {}
             Event::ResumeProvider(provider) => {
                 tx.execute("DELETE FROM provider_pauses WHERE provider=?", [provider])?;
                 // A Remote may see a different subset of failures. Retain the
@@ -137,7 +172,7 @@ impl ProjectionStore {
                 }
                 tx.execute(
                     "UPDATE dialog_states SET updated_seq=? WHERE has_work=1
-                     AND json_extract(state,'$.segment.agent') IN (SELECT id FROM agents WHERE provider=?)",
+                     AND (dialog,json_extract(state,'$.segment.id')) IN (SELECT dialog,segment FROM segment_bindings WHERE profile_id=?)",
                     params![seq,provider],
                 )?;
             }
@@ -198,6 +233,7 @@ impl ProjectionStore {
             self.load_queue(tx, &dialog, &mut p, prefix as i64)?;
             ensure!(p.pending.len() == prefix, "Incomplete queue prefix");
         }
+        let incoming = matches!(record.envelope.event, Event::Message(..) | Event::Switch(_));
         match p.apply(record)? {
             QueueChange::None => {}
             QueueChange::Append => {
@@ -225,6 +261,22 @@ impl ProjectionStore {
                 for input in inputs {
                     remove_input(tx, &dialog, input)?;
                 }
+            }
+        }
+        if incoming
+            && !p.blocked
+            && let Some(segment) = &p.segment
+        {
+            let binding: Option<String> = tx
+                .prepare_cached(
+                    "SELECT profile_id FROM segment_bindings WHERE dialog=? AND segment=?",
+                )?
+                .query_row(params![dialog, segment.id.to_string()], |r| r.get(0))
+                .optional()?;
+            if let Some(id) = binding
+                && let Some(s) = super::profiles::read(tx, &id)?
+            {
+                p.stop_pending |= super::profiles::stopped(&s);
             }
         }
         let work = p.flight.is_some()

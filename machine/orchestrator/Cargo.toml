@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+meissa-openai-auth = { path = "../openai-auth" }
 dialog-events = { path = "../../contracts/events" }
 anyhow = "1"
 dialog-segment = { path = "../dialog-segment" }

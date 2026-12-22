@@ -19,6 +19,12 @@ pub enum Registration {
         name: String,
         binary: PathBuf,
         home: PathBuf,
+        #[serde(default)]
+        anthropic_profile_name: Option<String>,
+    },
+    OpenAiApiKey {
+        name: String,
+        key_name: String,
     },
     OpenAi {
         name: String,
@@ -31,10 +37,21 @@ pub enum Registration {
     },
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+pub enum ProfileCommand {
+    Refresh(Option<String>),
+    SignIn(String),
+    SignOut(String),
+    Rename(String, String),
+    Delete(String),
+    Bind(String, String),
+}
+
 /// Each dialog action has a fixed target before any I/O starts.
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Request {
     Register(Registration),
+    Profile(ProfileCommand),
     List,
     NewDialog(String),
     WithHistory(String, Vec<Turn>),
@@ -55,6 +72,8 @@ pub struct ProviderInfo {
     pub name: String,
     pub openai: bool,
     pub account: Option<String>,
+    pub auth: dialog_events::AuthProfileState,
+    pub refreshing: bool,
     pub paused: Option<(ProviderErrorKind, Option<i64>)>,
 }
 

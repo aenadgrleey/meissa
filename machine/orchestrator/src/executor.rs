@@ -25,7 +25,7 @@ enum Task {
 pub(crate) struct DialogExecutor {
     store: MachineStore,
     agents: AgentRegistry,
-    providers: ProviderRegistry,
+    pub(crate) providers: ProviderRegistry,
     active: HashMap<DialogId, Arc<Mutex<Task>>>,
     jobs: JoinSet<Result<()>>,
     owner: Option<Arc<OwnedMutexGuard<()>>>,
@@ -123,6 +123,10 @@ impl DialogExecutor {
 
     pub fn execute(&mut self, id: DialogId, effect: DialogEffect, p: &Projection) -> Result<()> {
         let batch = match effect {
+            DialogEffect::Stop => {
+                self.store.commit(id, Event::SendStopped.into())?;
+                return Ok(());
+            }
             DialogEffect::Cancel(command) => return self.cancel(id, command),
             DialogEffect::FailCancel(command) => {
                 self.store.commit(id, failed_cancel(command))?;
@@ -142,8 +146,25 @@ impl DialogExecutor {
             DialogEffect::Send(ids) => p.message_batch(&ids)?,
         };
         let segment = p.segment.as_ref().context("Missing dialog")?;
-        let agent = self.agents.get(&segment.agent)?;
-        let provider = self.providers.instance(&agent.provider)?;
+        let agent = self.agents.segment(id, segment.id)?;
+        let state = self
+            .store
+            .projections()
+            .auth_profile(&agent.auth_profile_id)?;
+        if state.is_none()
+            || (p.flight.is_none() && state.as_ref().is_some_and(crate::store::profiles::stopped))
+        {
+            let event = if p.flight.is_some() {
+                Event::DeliveryUncertain {
+                    segment: segment.id,
+                }
+            } else {
+                Event::SendStopped
+            };
+            self.store.commit(id, event.into())?;
+            return Ok(());
+        }
+        let provider = self.providers.instance(&agent.auth_profile_id)?;
         let work = Work::prepare(self.store.clone(), id, agent, provider, p, batch)?;
         self.start(id, |cancel| work.run(cancel))
     }

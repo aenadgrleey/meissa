@@ -14,6 +14,13 @@ One word per thing. If a doc, a chat or the code needs a new word, add it here f
 - **MeissaClient**: the interface a node uses to append events, query data and observe changes through Shared Core.
 - **Default endpoint**: the per-user Unix domain socket at `~/.meissa/default.sock` for local clients in separate processes.
 
+## Providers and sign-in
+
+- **Provider** is an integration such as OpenAI or Claude Code.
+- **Account** is an identity at the external service, such as a personal or work ChatGPT account.
+- **AuthProfile** is a named sign-in on a Machine for one provider. For example, OpenAI can have `personal` and `work` profiles. Refreshing a token leaves the profile unchanged. An agent selects a stable profile ID. Several agents can share one profile, its limits and its connection pool.
+- **Provider instance** was the old name for a registered configuration. Machine imports registrations for the same sign-in as aliases of one AuthProfile.
+
 ## Conversations
 
 - **Dialog**: one conversation that can involve several agents. Each dialog belongs to exactly one Machine, and only that Machine answers in it. If that Machine is off, new messages wait. Moving a dialog to another Machine is not designed yet.

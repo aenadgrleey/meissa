@@ -22,10 +22,11 @@ fn command(home: &Path) -> Command {
 }
 
 async fn start(home: &Path) -> Result<Child> {
-    let mut host = command(home)
-        .arg("--machine")
-        .stdin(Stdio::null())
-        .spawn()?;
+    start_machine(command(home)).await
+}
+
+async fn start_machine(mut cmd: Command) -> Result<Child> {
+    let mut host = cmd.arg("--machine").stdin(Stdio::null()).spawn()?;
     let mut output = BufReader::new(host.stderr.take().unwrap()).lines();
     let line = timeout(WAIT, output.next_line())
         .await??
@@ -367,5 +368,108 @@ async fn oneshot_only_approves_the_current_call() -> Result<()> {
         drop(peer);
         timeout(WAIT, client.wait()).await??;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn profile_commands_work_without_a_dialog_or_live_credentials() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir()?;
+    let home = dir.path();
+    let launcher = home.join("fixture");
+    std::fs::write(
+        &launcher,
+        r#"#!/bin/sh
+set -eu
+test "$1" = auth && test "$2" = status || exit 1
+test "$ANTHROPIC_PROFILE" = team
+test "$CLAUDE_CONFIG_DIR" = "$HOME/team"
+echo '{"loggedIn":true,"email":"team@example.test","subscriptionType":"test"}'
+"#,
+    )?;
+    std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700))?;
+    let host = start(home).await?;
+    let input = format!(
+        "/profile personal openai\n/profile work openai\n/profile review claude {} {}/team team\n/agent writer work\n/rename-profile work business\n/refresh review\n",
+        launcher.display(),
+        home.display()
+    );
+    run(home, "--tui", &input).await?;
+    stop(host).await?;
+    let host = start(home).await?;
+    let list = run(home, "--tui", "/list\n").await?;
+    assert!(list.contains("Profile review (Claude Code) Authorized team@example.test test"));
+    assert!(list.contains("Profile personal (OpenAI) Unknown"));
+    assert!(list.contains("Profile business (OpenAI) Unknown"));
+    assert!(list.contains("Agent writer (business)"));
+    stop(host).await
+}
+
+#[tokio::test]
+async fn signing_out_survives_restart_and_keeps_the_other_profile_bound() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path();
+    // Keep credentials available to both Machine processes so only the
+    // persisted sign-out can prevent a global refresh from restoring access.
+    let host_command = || {
+        let mut cmd = command(home);
+        cmd.env("MEISSA_OPENAI_API_KEY_FIRST", "synthetic-first-credential")
+            .env(
+                "MEISSA_OPENAI_API_KEY_SECOND",
+                "synthetic-second-credential",
+            );
+        cmd
+    };
+    let host = start_machine(host_command()).await?;
+    run(
+        home,
+        "--tui",
+        concat!(
+            "/profile personal api-key FIRST\n",
+            "/agent writer personal\n",
+            "/rename-profile personal work\n",
+            "/profile personal api-key SECOND\n",
+            "/refresh\n",
+        ),
+    )
+    .await?;
+    async fn verify(home: &Path, expected: &str) -> Result<()> {
+        timeout(WAIT, async {
+            loop {
+                let list = run(home, "--tui", "/list\n").await?;
+                ensure!(
+                    !list.contains("synthetic-"),
+                    "Credential exposed to the client"
+                );
+                ensure!(
+                    list.contains("Agent writer (work)"),
+                    "Existing binding changed"
+                );
+                if list.contains("Profile work (OpenAI) Authorized")
+                    && list.contains(&format!("Profile personal (OpenAI) {expected}"))
+                    && !list.contains(" checking")
+                {
+                    return Ok(());
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await?
+    }
+    verify(home, "Authorized").await?;
+    run(home, "--tui", "/sign-out personal\n").await?;
+    verify(home, "SignInRequired").await?;
+    stop(host).await?;
+    let host = start_machine(host_command()).await?;
+    run(home, "--tui", "/refresh\n").await?;
+    verify(home, "SignInRequired").await?;
+    run(home, "--tui", "/sign-in personal\n").await?;
+    verify(home, "Authorized").await?;
+    stop(host).await?;
+    let db = std::fs::read(home.join(".meissa/machine.db"))?;
+    assert!(
+        !db.windows(b"synthetic-".len())
+            .any(|part| part == b"synthetic-")
+    );
     Ok(())
 }

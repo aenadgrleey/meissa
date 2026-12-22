@@ -33,6 +33,8 @@
 //! enum Duplicate { #[kind(fact)] #[kind(command)] #[scope(remotes)] #[retention(durable)] Answer }
 //! ```
 extern crate self as dialog_events;
+mod auth;
+pub use auth::*;
 pub use event_derive::Event;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -138,6 +140,15 @@ pub enum FailureReason {
 
 #[derive(Clone, Debug, Serialize, Deserialize, Event)]
 pub enum DialogEvent {
+    #[kind(fact)]
+    #[scope(owner_machine)]
+    #[retention(durable)]
+    AuthProfile(AuthProfileEvent),
+    #[kind(fact)]
+    #[scope(owner_machine, remotes)]
+    #[retention(durable)]
+    SendStopped,
+
     #[kind(command)]
     #[scope(owner_machine, remotes)]
     #[retention(durable)]
