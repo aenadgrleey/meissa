@@ -2,3 +2,9 @@
 members = ["cli", "core", "contracts/events", "contracts/event-derive", "machine/dialog-segment", "machine/openai", "machine/openai-auth", "machine/claude", "machine/provider-tests", "machine/orchestrator", "remote/interactive"]
 exclude = ["experiments"]
 resolver = "3"
+
+# The test profile inherits these settings. Keep source locations in backtraces
+# without accumulating per-crate incremental caches during development.
+[profile.dev]
+incremental = false
+debug = "line-tables-only"

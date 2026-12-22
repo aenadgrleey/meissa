@@ -4,6 +4,12 @@ Build from the repository root with `cargo build --locked -p meissa`. Start `tar
 
 Machine opens `~/.meissa/machine.db` and listens on `~/.meissa/default.sock`. It does not import experimental databases automatically. Launch it in a trusted working directory. Opening an existing database can resume pending requests and launch configured executables. Dialogs, summaries, imported context and instructions are plaintext. Live sends and summarization consume provider usage.
 
+## Development builds
+
+The workspace disables incremental compilation for development and tests. Backtraces retain file names and line numbers. Rebuilding a changed crate can take longer. To inspect local variables in a debugger, run `CARGO_PROFILE_DEV_DEBUG=2 cargo build --locked -p meissa` for that build.
+
+These settings do not cap the size of `target/`. The standalone projects under `experiments/` have separate build directories. For a disposable experiment, set `CARGO_TARGET_DIR` to a dedicated scratch directory and remove it after the run.
+
 ## Local macOS signing
 
 For a personal development checkout, run `scripts/macos/setup-signing` once, then rebuild with Cargo from the workspace. This opt-in [setup](../scripts/macos/setup-signing) creates a non-extractable code signing key named "Meissa Local Development" in the login keychain. It writes a gitignored Cargo configuration for this checkout. No root trust or distribution certificate is required.
