@@ -1,8 +1,8 @@
+use crate::clock::now_ms;
 use anyhow::{Context, Result, bail, ensure};
 pub use dialog_events::{DialogEvent as Event, Record, Segment};
 use dialog_events::{Envelope, EventId, Kind, MachineId, Recipients, Retention};
 use rusqlite::{Connection, params};
-use std::time::{SystemTime, UNIX_EPOCH};
 use std::{
     fs::File,
     path::Path,
@@ -155,22 +155,41 @@ impl DialogStore {
                 _ => bail!("Only the orchestrator may publish results"),
             }
         }
-        Ok(self.write(tx, dialog, event.into())?.0)
+        let (seq, _) = self.insert(&tx, dialog, event.into())?;
+        tx.commit()?;
+        self.changes.send_replace(seq);
+        Ok(seq)
     }
 
     pub(crate) fn commit(&self, dialog: Uuid, entry: Entry) -> Result<(i64, EventId)> {
-        ensure!(
-            entry.event.kind() != Kind::Command,
-            "Use append for commands"
-        );
-        let mut db = self.db();
-        let tx = db.transaction()?;
-        self.write(tx, dialog, entry)
+        self.commit_all(dialog, [entry])
     }
 
-    fn write(
+    /// Publish a task result and any cancellation feedback together.
+    pub(crate) fn commit_all(
         &self,
-        tx: rusqlite::Transaction<'_>,
+        dialog: Uuid,
+        entries: impl IntoIterator<Item = Entry>,
+    ) -> Result<(i64, EventId)> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let mut last = None;
+        for entry in entries {
+            ensure!(
+                entry.event.kind() != Kind::Command,
+                "Use append for commands"
+            );
+            last = Some(self.insert(&tx, dialog, entry)?);
+        }
+        let last = last.context("Empty commit")?;
+        tx.commit()?;
+        self.changes.send_replace(last.0);
+        Ok(last)
+    }
+
+    fn insert(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
         dialog: Uuid,
         entry: Entry,
     ) -> Result<(i64, EventId)> {
@@ -245,8 +264,6 @@ impl DialogStore {
                 params![seq, data],
             )?;
         }
-        tx.commit()?;
-        self.changes.send_replace(seq);
         Ok((seq, id))
     }
 
@@ -256,13 +273,6 @@ impl DialogStore {
             [id.to_string()],
             |r| r.get(0),
         )?)
-    }
-
-    pub(crate) fn has_response(&self, id: EventId) -> Result<bool> {
-        Ok(self
-            .db()
-            .prepare_cached("SELECT 1 FROM events WHERE caused_by=?")?
-            .exists([id.to_string()])?)
     }
 
     pub(crate) fn checkpoint(&self, dialog: Uuid, seq: i64) -> Result<String> {
@@ -319,10 +329,4 @@ impl DialogStore {
         }
         Ok(records)
     }
-}
-
-fn now_ms() -> Result<i64> {
-    Ok(i64::try_from(
-        SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis(),
-    )?)
 }

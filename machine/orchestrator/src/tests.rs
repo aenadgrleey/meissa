@@ -20,13 +20,20 @@ fn send(store: &DialogStore, id: Uuid, text: &str) -> Result<()> {
     store.append(id, Event::Message(Uuid::new_v4(), text.into()))?;
     Ok(())
 }
-fn setup(store: &DialogStore) -> DialogOrchestrator {
-    DialogOrchestrator::new(store.clone())
+fn registries(store: &DialogStore) -> (AgentRegistry, ProviderRegistry) {
+    (
+        AgentRegistry::open(store.clone()),
+        ProviderRegistry::open(store.clone()),
+    )
 }
 async fn drain(store: &DialogStore) -> Result<()> {
     let shutdown = CancellationToken::new();
     shutdown.cancel();
-    timeout(Duration::from_secs(10), setup(store).run(shutdown)).await?
+    timeout(
+        Duration::from_secs(10),
+        DialogOrchestrator::new(store.clone()).run(shutdown),
+    )
+    .await?
 }
 #[tokio::test]
 async fn openai_rebuilds_text_context_across_restarts() -> Result<()> {
@@ -36,12 +43,11 @@ async fn openai_rebuilds_text_context_across_restarts() -> Result<()> {
     let id = {
         let store = DialogStore::open(&path)?;
         assert!(DialogStore::open(&path).is_err());
-        let s = setup(&store);
-        assert!(s.agents.list()?.is_empty());
-        assert!(s.agents.add("test", "unknown", "").is_err());
-        s.providers
-            .add("local", ProviderConfig::Fixture(server.port))?;
-        s.agents.add("test", "local", "")?;
+        let (agents, providers) = registries(&store);
+        assert!(agents.list()?.is_empty());
+        assert!(agents.add("test", "unknown", "").is_err());
+        providers.add("local", ProviderConfig::Fixture(server.port))?;
+        agents.add("test", "local", "")?;
         let id = create(&store)?;
         send(&store, id, "first")?;
         drain(&store).await?;
@@ -77,15 +83,14 @@ async fn busy_dialog_batches_three_inputs_and_does_not_block_another() -> Result
     let server = openai::Server::start().await;
     let temp = tempfile::tempdir()?;
     let store = DialogStore::open(&temp.path().join("lab.db"))?;
-    let s = setup(&store);
-    s.providers
-        .add("local", ProviderConfig::Fixture(server.port))?;
-    s.agents.add("test", "local", "")?;
+    let (agents, providers) = registries(&store);
+    providers.add("local", ProviderConfig::Fixture(server.port))?;
+    agents.add("test", "local", "")?;
     let first = create(&store)?;
     let second = create(&store)?;
     let mut deltas = store.live();
     let shutdown = CancellationToken::new();
-    let task = tokio::spawn(s.run(shutdown.clone()));
+    let task = tokio::spawn(DialogOrchestrator::new(store.clone()).run(shutdown.clone()));
     send(&store, first, "stall")?;
     assert_eq!(
         timeout(Duration::from_secs(5), deltas.recv())
@@ -171,12 +176,11 @@ async fn subscription_limit_pauses_only_this_instance_and_survives_restart() -> 
     });
     {
         let store = DialogStore::open(&path)?;
-        let s = setup(&store);
-        s.providers.add("main", ProviderConfig::Fixture(port))?;
-        s.providers
-            .add("other", ProviderConfig::Fixture(good.port))?;
-        s.agents.add("test", "main", "")?;
-        s.agents.add("independent", "other", "")?;
+        let (agents, providers) = registries(&store);
+        providers.add("main", ProviderConfig::Fixture(port))?;
+        providers.add("other", ProviderConfig::Fixture(good.port))?;
+        agents.add("test", "main", "")?;
+        agents.add("independent", "other", "")?;
         first = create(&store)?;
         send(&store, first, "first")?;
         drain(&store).await?;
@@ -242,10 +246,9 @@ async fn unconfirmed_delivery_never_replays_on_retry() -> Result<()> {
     let server = openai::Server::start().await;
     let tmp = tempfile::tempdir()?;
     let store = DialogStore::open(&tmp.path().join("db"))?;
-    let s = setup(&store);
-    s.providers
-        .add("local", ProviderConfig::Fixture(server.port))?;
-    s.agents.add("test", "local", "")?;
+    let (agents, providers) = registries(&store);
+    providers.add("local", ProviderConfig::Fixture(server.port))?;
+    agents.add("test", "local", "")?;
     let id = create(&store)?;
     send(&store, id, "truncated")?;
     drain(&store).await?;
@@ -271,7 +274,7 @@ async fn unconfirmed_delivery_never_replays_on_retry() -> Result<()> {
 fn automatic_resume_requires_a_future_deadline() {
     use ProviderError::*;
     let pause = |error| {
-        let mut p = policy::Pauses::default();
+        let mut p = policy::ProviderAvailability::default();
         p.apply(&policy::failure("test".into(), error, 100));
         p.next().map(|(_, at)| at)
     };
@@ -308,9 +311,9 @@ async fn websocket_alternates_two_dialogs_then_rebuilds_roles_after_restart() ->
     let port = listener.local_addr()?.port();
     let temp = tempfile::tempdir()?;
     let store = DialogStore::open(&temp.path().join("db"))?;
-    let s = setup(&store);
-    s.providers.add("local", ProviderConfig::Fixture(port))?;
-    s.agents.add("test", "local", "")?;
+    let (agents, providers) = registries(&store);
+    providers.add("local", ProviderConfig::Fixture(port))?;
+    agents.add("test", "local", "")?;
     let id = create(&store)?;
     let other = create(&store)?;
     let task = tokio::spawn(async move {
@@ -349,7 +352,7 @@ async fn websocket_alternates_two_dialogs_then_rebuilds_roles_after_restart() ->
     });
     let mut changes = store.subscribe();
     let shutdown = CancellationToken::new();
-    let orchestrator = tokio::spawn(s.run(shutdown.clone()));
+    let orchestrator = tokio::spawn(DialogOrchestrator::new(store.clone()).run(shutdown.clone()));
     for (id, input) in [
         (id, "first"),
         (other, "other"),
@@ -412,10 +415,9 @@ async fn older_database_keeps_history_after_upgrade() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = DialogStore::open(&temp.path().join("db"))?;
     let server = openai::Server::start().await;
-    let s = setup(&store);
-    s.providers
-        .add("local", ProviderConfig::Fixture(server.port))?;
-    s.agents.add("test", "local", "")?;
+    let (agents, providers) = registries(&store);
+    providers.add("local", ProviderConfig::Fixture(server.port))?;
+    agents.add("test", "local", "")?;
     let id = create(&store)?;
     let Event::Created(seg) = store.since(0)?.remove(0).envelope.event else {
         unreachable!()
@@ -495,7 +497,8 @@ fn arrival_during_selection_does_not_expand_the_started_batch() -> Result<()> {
             },
         })?;
     }
-    let pending = p.select_batch().unwrap();
+    assert_eq!(p.pending().count(), 1);
+    let pending = p.message_batch(&[later])?;
     assert_eq!(pending.messages.len(), 1);
     assert_eq!(pending.messages[0].id, later);
     Ok(())
@@ -532,15 +535,14 @@ async fn another_orchestrator_cannot_take_the_same_queue_while_running() -> Resu
     let server = openai::Server::start().await;
     let temp = tempfile::tempdir()?;
     let store = DialogStore::open(&temp.path().join("db"))?;
-    let s = setup(&store);
-    s.providers
-        .add("local", ProviderConfig::Fixture(server.port))?;
-    s.agents.add("test", "local", "")?;
+    let (agents, providers) = registries(&store);
+    providers.add("local", ProviderConfig::Fixture(server.port))?;
+    agents.add("test", "local", "")?;
     let id = create(&store)?;
     let mut deltas = store.live();
     send(&store, id, "stall")?;
     let stop = CancellationToken::new();
-    let task = tokio::spawn(s.run(stop.clone()));
+    let task = tokio::spawn(DialogOrchestrator::new(store.clone()).run(stop.clone()));
     timeout(Duration::from_secs(5), deltas.recv()).await??;
     let err = drain(&store).await.unwrap_err();
     assert!(err.to_string().contains("already running"));
@@ -564,10 +566,9 @@ async fn replay_finishes_all_pages_before_scheduling_a_dialog() -> Result<()> {
     let server = openai::Server::start().await;
     let temp = tempfile::tempdir()?;
     let store = DialogStore::open(&temp.path().join("db"))?;
-    let s = setup(&store);
-    s.providers
-        .add("local", ProviderConfig::Fixture(server.port))?;
-    s.agents.add("test", "local", "")?;
+    let (agents, providers) = registries(&store);
+    providers.add("local", ProviderConfig::Fixture(server.port))?;
+    agents.add("test", "local", "")?;
     let id = create(&store)?;
     // Leave a queued message at the end of the first page. The next page
     // contains both the selection and the completed answer.
@@ -590,10 +591,9 @@ fn feedback_requires_a_real_command_in_this_dialog() -> Result<()> {
     use crate::store::Entry;
     let dir = tempfile::tempdir()?;
     let store = DialogStore::open(&dir.path().join("db"))?;
-    let s = setup(&store);
-    s.providers
-        .add("local", ProviderConfig::OpenAi { account: None })?;
-    s.agents.add("test", "local", "")?;
+    let (agents, providers) = registries(&store);
+    providers.add("local", ProviderConfig::OpenAi { account: None })?;
+    agents.add("test", "local", "")?;
     let id = create(&store)?;
     let other = create(&store)?;
     store.append(id, Event::Cancel)?;
@@ -780,5 +780,135 @@ fn ephemeral_updates_are_live_only() -> Result<()> {
     assert!(store.live().try_recv().is_err());
     drop(store);
     assert!(DialogStore::open(&path)?.since(0)?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn restart_closes_an_unconfirmed_cancel_once_before_new_work() -> Result<()> {
+    use store::Entry;
+    let server = openai::Server::start().await;
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("db");
+    let (id, cancel, after) = {
+        let store = DialogStore::open(&path)?;
+        let (agents, providers) = registries(&store);
+        providers.add("local", ProviderConfig::Fixture(server.port))?;
+        agents.add("test", "local", "")?;
+        let id = create(&store)?;
+        store.append(id, Event::Cancel)?;
+        let cancel = store.since(0)?.last().unwrap().envelope.id;
+        let (after, _) = store.commit(id, Entry::from(Event::CommandAccepted).caused_by(cancel))?;
+        (id, cancel, after)
+    };
+    let store = DialogStore::open(&path)?;
+    send(&store, id, "next")?;
+    drain(&store).await?;
+    let log = store.since(after)?;
+    assert!(matches!(
+        log[1].envelope.event,
+        Event::CommandFailed {
+            reason: FailureReason::CancellationNotConfirmed
+        }
+    ));
+    assert_eq!(log[1].envelope.caused_by, Some(cancel));
+    assert!(matches!(
+        log.last().unwrap().envelope.event,
+        Event::Answer { .. }
+    ));
+    drain(&store).await?;
+    assert!(store.since(log.last().unwrap().seq)?.is_empty());
+    assert_eq!(server.requests().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn answer_racing_cancel_commits_checkpoint_and_feedback_atomically() -> Result<()> {
+    use store::Entry;
+    let tmp = tempfile::tempdir()?;
+    let store = DialogStore::open(&tmp.path().join("db"))?;
+    let (agents, providers) = registries(&store);
+    providers.add("local", ProviderConfig::OpenAi { account: None })?;
+    agents.add("test", "local", "")?;
+    let id = create(&store)?;
+    let message = Uuid::new_v4();
+    store.append(id, Event::Message(message, "first".into()))?;
+    let mut projection = projection::Projection::default();
+    for r in store.since(0)? {
+        projection.apply(r)?;
+    }
+    let (_, start) = store.commit(
+        id,
+        Event::AnswerStarted {
+            segment: projection.segment.unwrap().id,
+            messages: vec![message],
+        }
+        .into(),
+    )?;
+    store.append(id, Event::Cancel)?;
+    let cancel = store.since(0)?.last().unwrap().envelope.id;
+    let (after, _) = store.commit(id, Entry::from(Event::CommandAccepted).caused_by(cancel))?;
+    let completion = || {
+        executor::decide_completion(
+            Entry {
+                checkpoint: Some("cursor".into()),
+                ..Entry::from(Event::Answer {
+                    text: "done".into(),
+                })
+                .caused_by(start)
+            },
+            Some(cancel),
+        )
+    };
+    let changes = store.subscribe();
+    store.db().execute_batch(
+        "CREATE TRIGGER interrupt_feedback BEFORE INSERT ON events
+        WHEN NEW.payload LIKE '%CommandFailed%' BEGIN SELECT RAISE(ABORT, 'disk failure'); END;",
+    )?;
+    assert!(store.commit_all(id, completion()).is_err());
+    assert!(store.since(after)?.is_empty());
+    assert!(!changes.has_changed()?);
+    store
+        .db()
+        .execute_batch("DROP TRIGGER interrupt_feedback")?;
+    store.commit_all(id, completion())?;
+    let log = store.since(after)?;
+    assert_eq!(log.len(), 2);
+    assert_eq!(log[0].envelope.caused_by, Some(start));
+    assert_eq!(store.checkpoint(id, log[0].seq)?, "cursor");
+    assert_eq!(log[1].envelope.caused_by, Some(cancel));
+    assert!(matches!(
+        log[1].envelope.event,
+        Event::CommandFailed {
+            reason: FailureReason::CancellationNotConfirmed
+        }
+    ));
+    assert_eq!(*changes.borrow(), log[1].seq);
+    Ok(())
+}
+
+#[tokio::test]
+async fn result_write_failure_stops_dispatch_without_resending() -> Result<()> {
+    let server = openai::Server::start().await;
+    let dir = tempfile::tempdir()?;
+    let store = DialogStore::open(&dir.path().join("db"))?;
+    let (agents, providers) = registries(&store);
+    providers.add("local", ProviderConfig::Fixture(server.port))?;
+    agents.add("test", "local", "")?;
+    let id = create(&store)?;
+    send(&store, id, "once")?;
+    store.db().execute_batch(
+        r#"CREATE TRIGGER fail_answer BEFORE INSERT ON events
+        WHEN NEW.payload LIKE '%"Answer":%' BEGIN SELECT RAISE(ABORT, 'result write failed'); END;"#,
+    )?;
+    let error = drain(&store).await.unwrap_err();
+    assert!(
+        error.to_string().contains("result write failed"),
+        "{error:#}"
+    );
+    assert_eq!(server.requests().len(), 1);
+    assert!(matches!(
+        store.since(0)?.last().unwrap().envelope.event,
+        Event::AnswerStarted { .. }
+    ));
     Ok(())
 }

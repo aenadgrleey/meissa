@@ -7,13 +7,17 @@ One word per thing. If a doc, a chat or the code needs a new word, add it here f
 - **Server**: our server. An ordinary backend with Postgres. Clients sync through it.
 - **Machine**: the agent runtime, the process that runs the agent. Agent loop, tools, the LLM key. Today it runs on the user's own computer. A user can have several Machines.
 - **Remote**: the remote control. Everything the user sees and uses to control the agent and their data. Phone, tablet, desktop or terminal client. A Remote keeps a local copy of all dialogs and all user and agent tables. It never changes that copy in place. It only adds new records (a message, a tap in a tracker), shows them at once and uploads them when online. This is what keeps it local first.
+- **[Shared Core](../core/README.md)**: the planned library for local event delivery, subscriptions and per-consumer progress. Each client defines its own state and behavior.
 
 ## Conversations
 
 - **Dialog**: one conversation that can involve several agents. Each dialog belongs to exactly one Machine, and only that Machine answers in it. If that Machine is off, new messages wait. Moving a dialog to another Machine is not designed yet.
 - **DialogSegment**: a continuous part of a dialog handled by one agent. Every agent switch starts a new segment, even when returning to a previous agent. Switching twice without sending a message still creates two new segments.
-- **DialogOrchestrator**: the Machine component that observes the local event log, builds dialog projections, owns each dialog's queue and manages active segments.
+- **DialogOrchestrator**: the Machine component that decides what to do next in each owned dialog and runs at most one task per dialog.
 - **DialogStore**: the local interface for appending, reading and observing dialog events.
+- **Projection**: a view of the current state derived from durable records. A SQL query can compute it on demand or read rows maintained as records arrive.
+- **ProjectionStore**: a client-owned interface for reading and observing its projections. The [scheduling design](dialog-scheduling.md) describes its internal queries for Machine.
+- **Effect**: an action selected by a client for the current state. Its executor may record the outcome as a new event.
 
 ## Event delivery
 

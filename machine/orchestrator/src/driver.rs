@@ -1,7 +1,7 @@
 //! Stage and reconcile one batch through the shared provider contract.
 use crate::{
     policy,
-    projection::{Batch, Flight, Projection},
+    projection::{Batch, Projection},
     registry::Agent,
     store::{DialogStore, Entry, Event},
 };
@@ -47,7 +47,7 @@ impl Work {
             instructions: agent.instructions,
             summary,
             provider_id: agent.provider,
-            recovery: p.flight.clone(),
+            recovery: p.flight.as_ref().map(|f| f.start),
         })
     }
 }
@@ -65,7 +65,7 @@ pub struct Work {
     history: Arc<Vec<(Vec<String>, String)>>,
     last_start: Option<i64>,
     last_answer: i64,
-    recovery: Option<Flight>,
+    recovery: Option<i64>,
 }
 impl Work {
     fn answer(&self, text: String, cursor: Option<Cursor>) -> Result<Entry> {
@@ -130,8 +130,6 @@ impl Work {
         };
         let previous = self
             .recovery
-            .as_ref()
-            .map(|flight| flight.start)
             .or(self.last_start)
             .map(|seq| self.attempt(seq))
             .transpose()?;

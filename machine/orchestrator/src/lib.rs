@@ -1,9 +1,13 @@
 //! Local dialog scheduling and recovery. Clients append commands to DialogStore
 //! and follow its committed log. A single orchestrator owns all dispatch decisions.
+mod clock;
+mod decide;
 mod driver;
+mod executor;
 mod orchestrator;
 mod policy;
 mod projection;
+mod projections;
 mod registry;
 mod schema;
 mod store;
@@ -14,7 +18,9 @@ pub use dialog_events::{
     Recipient, Recipients, RejectionReason, Retention, Scope, Timestamp,
 };
 pub use orchestrator::DialogOrchestrator;
-pub use policy::{Pauses, shared as pauses_provider};
+pub use policy::{ProviderAvailability, shared as pauses_provider};
+// Keep the existing CLI and library API compatible.
+pub use policy::ProviderAvailability as Pauses;
 pub use registry::{Agent, AgentRegistry, ProviderConfig, ProviderRegistry};
 pub use store::{DialogStore, Event, Record, Segment};
 

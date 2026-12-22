@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use dialog_orchestrator::{
-    AgentRegistry, DialogOrchestrator, DialogStore, Event, Pauses, ProviderConfig, ProviderError,
-    ProviderRegistry, Segment, pauses_provider,
+    AgentRegistry, DialogOrchestrator, DialogStore, Event, ProviderAvailability, ProviderConfig,
+    ProviderError, ProviderRegistry, Segment, pauses_provider,
 };
 use std::{
     collections::HashMap,
@@ -76,12 +76,12 @@ impl Cli {
                 println!("Agent {name} added");
             }
             ["/list"] => {
-                let mut pauses = Pauses::default();
+                let mut availability = ProviderAvailability::default();
                 for record in self.store.since(0)? {
-                    pauses.apply(&record.envelope.event);
+                    availability.apply(&record.envelope.event);
                 }
                 for p in self.providers.list()? {
-                    match pauses.get(&p) {
+                    match availability.get(&p) {
                         Some((error, until)) => println!(
                             "Provider {p} paused: {error:?}, resume at {until:?} or /resume {p}"
                         ),

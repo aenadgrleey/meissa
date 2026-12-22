@@ -18,6 +18,7 @@ tokio-util = { version = "0.7", features = ["rt"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 
 [dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 provider-tests = { path = "../provider-tests" }
 segment-openai = { path = "../openai", features = ["local-test-server"] }

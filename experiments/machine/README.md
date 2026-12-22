@@ -25,6 +25,21 @@ Reopen the same database in the same working directory. Use `/list`, `/use DIALO
 - `/provider NAME openai` uses the original ChatGPT registration. `/provider NAME openai second` selects the named Keychain registration `account:second`. A new label can open browser sign-in. The older `ws` command and both saved configuration formats still work. All OpenAI inference uses [Responses WebSocket](../../machine/openai/src/websocket/mod.rs) with `gpt-6.3-astra`. Each provider instance owns up to four connections. Idle connections expire after 60 seconds. The driver rebuilds message roles on a cold start. Native reasoning items are not persisted. Instructions are user text. Tools stay disabled.
 - Switching from a segment with answers asks its current provider for a summary. The next segment receives only this context plus its own instructions and new messages. A switch can therefore share sensitive information across provider instances. The summary prompt cannot guarantee redaction. An empty segment passes the previous summary through without another call.
 
+## How the CLI talks to Machine
+
+The [CLI](src/main.rs) starts one [DialogOrchestrator](../../machine/orchestrator/src/orchestrator.rs) in the same process. Both share a `DialogStore`. There is no request and response channel between the CLI and the executor.
+
+| Input or output | Path |
+| --- | --- |
+| `/provider`, `/agent` | Write directly through the local registries. |
+| `/new`, plain text, `/switch`, `/cancel`, `/retry`, `/resume` | Append a durable command. The orchestrator projects the new journal records and selects effects. |
+| Streaming text | The driver emits `AnswerDelta` on `live()`. The CLI checks its cause against the current answer start before printing. |
+| Final answer and feedback | The executor commits the outcome to SQLite. The CLI follows its own sequence and prints any missing answer suffix or feedback. |
+| `/list`, `/use`, `/history` | Read the journal from the beginning. Selection is local to the CLI and does not restrict output from other dialogs. |
+| `/quit` or EOF | Stop accepting commands and drain eligible work. Ctrl+C also requests cancellation of the selected dialog. |
+
+A local one-second tick checks provider deadlines in memory. The CLI sees a committed `ResumeProvider` when a pause expires. Ticks never enter the journal or the live text stream. See [dialog scheduling](../../docs/dialog-scheduling.md) for cancellation races and restart behavior.
+
 ## Failure handling
 
 The [orchestrator](../../machine/orchestrator/src/orchestrator.rs) projects provider pauses from durable events. [Policy](../../machine/orchestrator/src/policy.rs) distinguishes provider-wide failures from dialog-specific failures. Queued messages stay in order during a pause. A pause applies to one registered provider name. Aliases for the same account are not linked. Already active requests can finish. There is no implicit switch to another account.

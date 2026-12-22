@@ -49,8 +49,12 @@ pub fn failure(provider: String, error: ProviderError, at: i64) -> Event {
 }
 
 #[derive(Default)]
-pub struct Pauses(HashMap<String, (ProviderError, Option<i64>)>);
-impl Pauses {
+pub struct ProviderAvailability(HashMap<String, (ProviderError, Option<i64>)>);
+impl ProviderAvailability {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     pub fn get(&self, provider: &str) -> Option<&(ProviderError, Option<i64>)> {
         self.0.get(provider)
     }
@@ -76,10 +80,10 @@ impl Pauses {
             _ => {}
         }
     }
-    pub(crate) fn next(&self) -> Option<(&String, i64)> {
+    pub(crate) fn next(&self) -> Option<(&str, i64)> {
         self.0
             .iter()
-            .filter_map(|(id, (_, until))| Some((id, (*until)?)))
+            .filter_map(|(id, (_, until))| Some((id.as_str(), (*until)?)))
             .min_by_key(|(_, t)| *t)
     }
 }

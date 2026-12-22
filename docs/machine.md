@@ -20,18 +20,27 @@ flowchart TB
 
 ## C4 level 3: components
 
+The diagram shows today's journal reader alongside planned tools and sync. The [scheduling design](dialog-scheduling.md) describes the move to durable projections.
+
 ```mermaid
 flowchart TB
     user["User"] <--> cli
     subgraph machine["Machine · one Rust process"]
         cli["CLI"] <-->|commands and events| store["DialogStore"]
         sync["Sync · later"] <-.->|replicated events| store
-        store -->|history and new events| orchestrator["DialogOrchestrator · projections and queues"]
-        orchestrator -->|append progress and results| store
-        orchestrator -->|open| provider["Provider"]
-        provider -->|segment and events| orchestrator
-        orchestrator -->|send, cancel| segment["DialogSegment"]
-        segment -->|backfill and live events| orchestrator
+        store -->|history and new events| projections["Machine projections"]
+        projections -->|changed dialogs and provider deadlines| orchestrator["DialogOrchestrator"]
+        clock["Machine clock"] -->|local tick every second| orchestrator
+        orchestrator -->|state, pending envelopes, time| rules["Machine decision functions"]
+        rules -->|effects| orchestrator
+        orchestrator -->|resume provider| store
+        orchestrator -->|dialog effects| executor["DialogExecutor"]
+        executor -->|task ownership| orchestrator
+        executor -->|append progress and results| store
+        executor -->|open| provider["Provider"]
+        provider -->|segment and events| executor
+        executor -->|send, cancel| segment["DialogSegment"]
+        segment -->|backfill and live events| executor
         claude["Claude adapter"] -. implements .-> provider
         openai["OpenAI adapter"] -. implements .-> provider
         openai --> runtime["Native runtime · planned"]
@@ -56,11 +65,11 @@ impl DialogOrchestrator {
 }
 ```
 
-At startup, rebuild projections and resume outstanding work. Apply new events in order, including the orchestrator's own writes. Progress events update projections without triggering another send. Keep queues and active segments per dialog. Serialize decisions within a dialog while allowing other dialogs and cancellation requests to progress during generation.
+The loop accepts `JournalChanged { last_seq }` and `Tick(timestamp)`. The executor commits worker outcomes directly to the journal. The orchestrator rebuilds in-memory projections at startup and applies subsequent events in order, including its own writes. Local ticks check deadlines without reading dialog history or writing clock events. The next implementation will read durable state through `ProjectionStore`. **Work must remain discoverable until handled.** Notifications can coalesce. Check for work at startup, on wake and after a task completes, even when no client observes the dialog.
 
 Load a segment on demand. Persist progress and release the in-memory object when the dialog has no outstanding work. Preserve its logical ID. Recheck pending input on completion so a concurrent arrival cannot be lost. Shutting down the Machine is distinct from user cancellation.
 
-Once recovery, any required summary and the previous generation are complete, immediately take an ordered snapshot of all eligible pending messages for the active segment. Persist the selected message IDs before calling `DialogSegment::send` once. Reconcile uncertain submissions before retrying. Later arrivals wait for the next dispatch. There is no deliberate batching delay. Isolate selection in `select_batch` so a Machine setting can change the policy later.
+Once recovery, any required summary and the previous generation are complete, immediately take an ordered snapshot of all eligible pending messages for the active segment. Persist the selected message IDs before calling `DialogSegment::send` once. Reconcile uncertain submissions before retrying. Later arrivals wait for the next dispatch. There is no deliberate batching delay. The pure `decide` function selects the ordered message IDs for the `Send` effect.
 
 An agent switch separates batches. Never send messages from opposite sides of a switch together.
 
@@ -107,7 +116,7 @@ trait DialogSegment {
 }
 ```
 
-`DialogOrchestrator` consumes the returned stream and serializes sends per dialog. A successful send acknowledges submission. The stream reports completion, cancellation or failure. Cancel targets the current work.
+The driver consumes the returned stream. `DialogExecutor` serializes sends per dialog. A successful send acknowledges submission. The stream reports completion, cancellation or failure. Cancel targets the current work.
 
 Adapters publish `Event::Failed(ProviderError)` on the same stream as the answer. Throttling may carry a relative delay, while a usage limit may include an absolute reset time. Cancellation is distinct. The orchestrator decides which queues to pause. A failed stream never grants permission to replay a request.
 

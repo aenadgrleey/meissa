@@ -37,6 +37,12 @@ One exception. A Remote on the same computer as a Machine does not keep a second
 
 Signing in plus receiving the key is pairing. A new Remote logs in as the same user, gets the key from a device that has it, and receives the same dialogs.
 
+## Shared Core and stateful clients
+
+[Shared Core](../core/README.md) will deliver authorized events and track an independent position for each consumer. A stateful client builds and owns its projections. Two clients can read the same message and derive different state, even on the same computer. Effects stay local to the client that selected them. Only the owner Machine can execute a dialog command.
+
+The [Machine implementation](dialog-scheduling.md) projects pending work and uses pure functions to select effects. A Remote can project a timeline, add local selection state, render it and decide whether to notify the user. A custom client can use a different architecture. The first shared component will be the journal reader. Projection storage and execution stay with each client.
+
 ## Stack
 
 - **Rust** for the Machine and the Server.
@@ -92,12 +98,12 @@ C4Component
   }
   Container_Boundary(machine, "Machine copy") {
     ComponentDb(mlog, "Log", "SQLite, synced", "The user's records")
-    ComponentDb(mviews, "Views", "SQLite, local only", "Dialog list, messages, search")
+    ComponentDb(mviews, "Machine projections", "Local", "Active segment, pending work, provider pauses")
     Component(agent, "Agent", "Rust", "Reads views, appends answers")
   }
   Container_Boundary(remote, "Remote copy (phone)") {
-    ComponentDb(rlog, "Log", "SQLite, synced", "Same records")
-    ComponentDb(rviews, "Views", "SQLite, local only", "Built the same way")
+    ComponentDb(rlog, "Log", "SQLite, synced", "Authorized records")
+    ComponentDb(rviews, "Remote projections", "Local", "Timeline, unread counts, search")
   }
 
   Rel(agent, mviews, "Reads")
@@ -113,7 +119,7 @@ C4Component
 
 A record has `id` (UUIDv7, made on the device), `author_id`, `type`, `data` (JSON) and `created_at`. A message is a record of type `message`. There is no separate chat table.
 
-Records reach each device in a different order, and an offline phone can upload an old message late. Views must come out the same whatever the order, so a late record needs no rebuild. How the agent treats a late message (one written before its last answer) is open.
+Records reach each device in a different order, and an offline phone can upload an old message late. Each client defines how its projections incorporate late records. Replicas of the same projection over the same authorized records must converge regardless of delivery order. How the agent treats a late message (one written before its last answer) is open.
 
 ## Sync today and later
 
@@ -132,7 +138,7 @@ PowerSync does the sync for now. It is a stopgap. Later we want sync to be optio
 contracts/
   records/        JSON Schema of record types
   server-api/     OpenAPI of the Server
-core/             Rust, shared by every part
+core/             Shared Core design, local event delivery for clients
 machine/          Rust, the agent
 server/           Rust backend, supabase/, powersync/
 remote/
