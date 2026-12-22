@@ -314,3 +314,58 @@ async fn malformed_requests_are_isolated_and_keep_their_ids() -> Result<()> {
     assert_eq!(records[1]["error"], "Unknown agent");
     stop(host).await
 }
+
+#[tokio::test]
+async fn oneshot_only_approves_the_current_call() -> Result<()> {
+    use meissa_core::{Connection, ExecPrompt, Frame, Reply, Request};
+    use tokio::net::UnixListener;
+    use uuid::Uuid;
+
+    let home = tempfile::tempdir()?;
+    let root = home.path().join(".meissa");
+    std::fs::create_dir(&root)?;
+    let listener = UnixListener::bind(root.join("default.sock"))?;
+    for decision in ["approve", "deny", "mismatch", "invalid", "eof"] {
+        let mut client = command(home.path()).arg("--oneshot").spawn()?;
+        let mut input = client.stdin.take().unwrap();
+        let dialog = Uuid::new_v4();
+        let call_id = Uuid::new_v4();
+        let request = json!({"id":"check","dialog":dialog,"text":"test","exec":{"cwd":root}});
+        input.write_all(format!("{request}\n").as_bytes()).await?;
+        let mut peer = Connection::new(timeout(WAIT, listener.accept()).await??.0)?;
+        peer.write(&Frame::<dialog_orchestrator::Event>::Ready { has_agents: true })
+            .await?;
+        assert!(
+            matches!(peer.read::<Request>().await?, Some(Request::SendExec(id,_,cwd)) if id==dialog && cwd==root)
+        );
+        peer.write(&Frame::<dialog_orchestrator::Event>::Result(Ok(
+            Reply::Queued(Uuid::new_v4()),
+        )))
+        .await?;
+        peer.write(&Frame::<dialog_orchestrator::Event>::Approval(ExecPrompt {
+            call_id,
+            cwd: root.clone(),
+            argv: vec!["/usr/bin/uuidgen".into()],
+        }))
+        .await?;
+        let queued = until(&mut client, "\n").await?;
+        assert_eq!(lines(&queued)[0]["type"], "queued");
+        let prompt = until(&mut client, "\n").await?;
+        assert_eq!(lines(&prompt)[0]["call_id"], call_id.to_string());
+        let response = match decision {
+            "mismatch" => json!({"call_id":Uuid::new_v4(),"approve":true}).to_string(),
+            "invalid" => "malformed".to_string(),
+            "eof" => String::new(),
+            _ => json!({"call_id":call_id,"approve":decision=="approve"}).to_string(),
+        };
+        if !response.is_empty() {
+            input.write_all(format!("{response}\n").as_bytes()).await?;
+        }
+        drop(input);
+        assert!(matches!(timeout(WAIT,peer.read::<Request>()).await??,
+            Some(Request::DecideExec(id,allow)) if id==call_id && allow==(decision=="approve")));
+        drop(peer);
+        timeout(WAIT, client.wait()).await??;
+    }
+    Ok(())
+}

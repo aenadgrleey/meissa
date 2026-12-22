@@ -41,6 +41,7 @@ impl Entry {
 
 #[derive(Clone)]
 pub struct DialogStore {
+    pub(crate) exec: crate::exec::Registry,
     db: Arc<Mutex<Connection>>,
     changes: watch::Sender<i64>,
     owner: Arc<tokio::sync::Mutex<()>>,
@@ -68,6 +69,7 @@ impl DialogStore {
         Ok(Self {
             db: Arc::new(Mutex::new(db)),
             changes: watch::channel(last).0,
+            exec: Default::default(),
             owner: Default::default(),
             machine_id,
             live: broadcast::channel(512).0,

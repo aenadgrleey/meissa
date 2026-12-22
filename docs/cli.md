@@ -77,6 +77,20 @@ For a new OpenAI dialog, optional `history` accepts complete text pairs. For exa
 
 Machine persists those pairs privately as initial context. They do not appear as new messages in the journal. Existing dialogs already have their own history. Claude Code uses native transcripts and rejects imported history.
 
+## One-shot exec
+
+Only `--oneshot` supports the optional OpenAI exec loop. Send a request on stdin and keep the pipe open. The caller chooses an existing absolute working directory.
+
+```json
+{"id":"check","agent":"astra","text":"Use exec to run /usr/bin/uuidgen once and report its output.","exec":{"cwd":"/Users/me/project"}}
+```
+
+For every `approval_required` record, independently inspect the exact `argv` and resolved `cwd`. Return one JSON line with its fresh `call_id` and a boolean `approve`. A refusal, malformed response, mismatched ID, EOF or a 75-second wait denies execution. The socket carries the prompt only to the requesting process. No blanket grant survives the batch, disconnect or restart. A batch containing other messages runs without tools.
+
+The [terminal](../machine/orchestrator/src/terminal.rs) invokes the approved executable directly with literal arguments, no inherited environment beyond a fixed PATH and locale, and no stdin. It limits execution to 15 seconds and keeps up to 16 KiB of each output stream. This runs with the local user's privileges. The working directory is not a sandbox. Approve only commands whose effects and output you are willing to share with the provider.
+
+Machine records the request and its result in its local `exec_calls` table. The model receives the result before the next response. Up to six calls can run in a single turn. The final response is authoritative. A lost response after a command requires reconciliation. Recovery never reissues a pending tool call.
+
 ## Local boundary
 
 Both peers verify the Unix user ID. The socket has mode 0600. All processes under that user are trusted to manage local providers, agents and dialogs. A connection receives events allowed for its Remote recipient. The local protocol uses JSON lines up to 16 MiB per frame, including the current full-history reply. Each socket has its own read position. Machine owns the database lock and continues running when clients leave. On SIGINT or SIGTERM it disconnects clients and drains eligible work. Recovery uses the journal after a forced stop.

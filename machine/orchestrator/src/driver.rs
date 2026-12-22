@@ -180,10 +180,12 @@ impl Work {
             },
         )?;
         self.cause = start_id;
-        segment
-            .send(messages)
-            .await
-            .map_err(|_| ProviderError::DeliveryUnknown)?;
+        let exec = self.store.take_exec(self.id, start_id, &messages);
+        match exec {
+            Some(exec) => segment.send_with_exec(messages, exec).await,
+            None => segment.send(messages).await,
+        }
+        .map_err(|_| ProviderError::DeliveryUnknown)?;
         let mut answer = None;
         let mut cancelling = false;
         loop {

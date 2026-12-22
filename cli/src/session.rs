@@ -1,11 +1,13 @@
 //! One local peer, with its own journal cursor and live subscription.
-use anyhow::{Result, ensure};
-use dialog_orchestrator::Recipient;
+use anyhow::{Context, Result, ensure};
 use dialog_orchestrator::{
     AgentRegistry, DialogStore, Envelope, Event, ProviderAvailability, ProviderConfig,
     ProviderRegistry, Segment,
 };
+use dialog_orchestrator::{Approval, ExecRegistration, Recipient};
+use meissa_core::ExecPrompt;
 use meissa_core::{Connection, Directory, Frame, ProviderInfo, Registration, Reply, Request};
+use tokio::sync::mpsc;
 use tokio::sync::{broadcast, watch};
 use uuid::Uuid;
 
@@ -17,13 +19,22 @@ pub struct Session {
     live: broadcast::Receiver<Envelope>,
     seen: i64,
     recipient: Recipient,
+    registration: Option<ExecRegistration>,
+    pending: Option<Approval>,
+    prompts: mpsc::Sender<Approval>,
+    requests: Option<mpsc::Receiver<Approval>>,
 }
 
 impl Session {
     pub fn new(store: DialogStore) -> Self {
+        let (prompts, requests) = mpsc::channel(1);
         let mut changes = store.subscribe();
         let seen = *changes.borrow_and_update();
         Self {
+            registration: None,
+            pending: None,
+            prompts,
+            requests: Some(requests),
             agents: AgentRegistry::open(store.clone()),
             providers: ProviderRegistry::open(store.clone()),
             changes,
@@ -101,7 +112,7 @@ impl Session {
         })
     }
 
-    fn execute(&self, request: Request) -> Result<Reply> {
+    fn execute(&mut self, request: Request) -> Result<Reply> {
         let segment = |agent| Segment {
             id: Uuid::new_v4(),
             agent,
@@ -147,6 +158,29 @@ impl Session {
                 }
                 return Ok(Reply::History(events));
             }
+            Request::SendExec(id, text, cwd) => {
+                ensure!(
+                    self.registration.is_none(),
+                    "Only one exec request per connection"
+                );
+                let registration =
+                    self.store
+                        .send_with_exec(id, text, cwd, self.prompts.clone())?;
+                let message = registration.message;
+                self.registration = Some(registration);
+                return Ok(Reply::Queued(message));
+            }
+            Request::DecideExec(id, allow) => {
+                let approval = self
+                    .pending
+                    .take_if(|p| p.id == id)
+                    .context("No matching exec request")?;
+                ensure!(
+                    approval.decision.send(allow).is_ok(),
+                    "Exec request expired"
+                );
+                return Ok(Reply::Submitted);
+            }
             Request::Send(id, text) => {
                 let message = Uuid::new_v4();
                 self.store.append(id, Event::Message(message, text))?;
@@ -169,6 +203,7 @@ impl Session {
     }
 
     pub async fn serve(mut self, mut socket: Connection) -> Result<()> {
+        let mut prompts = self.requests.take().unwrap();
         socket
             .write(&Frame::<Event>::Ready {
                 has_agents: self.has_agents()?,
@@ -180,6 +215,14 @@ impl Session {
                     let Some(op) = command? else { return Ok(()) };
                     let result = self.execute(op).map_err(|e| e.to_string());
                     socket.write(&Frame::<Event>::Result(result)).await?;
+                }
+                Some(prompt) = prompts.recv() => {
+                    self.read_pending(&mut socket).await?;
+                    let request = ExecPrompt {
+                        call_id: prompt.id, cwd: prompt.cwd.clone(), argv: prompt.argv.clone()
+                    };
+                    self.pending = Some(prompt);
+                    socket.write(&Frame::<Event>::Approval(request)).await?;
                 }
                 live = self.wait() => {
                     // A delta can wake us before the notification for its start.
@@ -240,7 +283,7 @@ mod tests {
             .providers
             .add("local", ProviderConfig::OpenAi { account: None })?;
         client.agents.add("writer", "local", "")?;
-        let create = || -> Result<Uuid> {
+        let mut create = || -> Result<Uuid> {
             let Reply::Selected(id) = client.execute(Request::NewDialog("writer".into()))? else {
                 anyhow::bail!("Expected a selected dialog");
             };

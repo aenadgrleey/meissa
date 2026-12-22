@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use uuid::Uuid;
 mod socket;
-pub use socket::{Connection, Frame, MeissaClient};
+pub use socket::{Connection, Frame, MeissaClient, Update};
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -41,6 +41,8 @@ pub enum Request {
     SelectDialog(DialogId),
     History(DialogId),
     Send(DialogId, String),
+    SendExec(DialogId, String, PathBuf),
+    DecideExec(Uuid, bool),
     SwitchAgent(DialogId, String),
     Cancel(DialogId),
     CancelAnswer(DialogId, Uuid),
@@ -73,4 +75,11 @@ pub enum Reply {
     Queued(Uuid),
     SwitchQueued,
     Submitted,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct ExecPrompt {
+    pub call_id: Uuid,
+    pub cwd: PathBuf,
+    pub argv: Vec<String>,
 }

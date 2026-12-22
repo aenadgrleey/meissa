@@ -3,7 +3,10 @@
 mod clock;
 mod decide;
 mod driver;
+mod exec;
 mod executor;
+mod terminal;
+pub use exec::{Approval, ExecRegistration};
 mod orchestrator;
 mod policy;
 mod projection;

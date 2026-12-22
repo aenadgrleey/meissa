@@ -55,12 +55,21 @@ pub struct Record {
     pub event: Event,
 }
 
+/// A single batch's access to Machine. Providers never start local processes.
+#[async_trait]
+pub trait Exec: Send + Sync {
+    async fn run(&self, call_id: &str, argv: Vec<String>) -> Result<String>;
+}
+
 #[async_trait]
 pub trait DialogSegment: Send + Sync {
     fn id(&self) -> DialogSegmentId;
     /// Submit one nonempty batch. Wait for Finished, Cancelled or Failed
     /// on the subscription before submitting another batch.
     async fn send(&self, messages: Vec<Message>) -> Result<()>;
+    async fn send_with_exec(&self, _messages: Vec<Message>, _exec: Arc<dyn Exec>) -> Result<()> {
+        anyhow::bail!("This segment does not support exec")
+    }
     async fn cancel(&self) -> Result<()>;
 }
 

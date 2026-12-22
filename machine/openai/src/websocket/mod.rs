@@ -101,6 +101,7 @@ pub(super) async fn stream(
     history: &[Value],
     start: usize,
     log: &EventLog,
+    tools: bool,
 ) -> Result<(String, Vec<Value>, Connection)> {
     let (mut socket, mut parent) = timeout(CONNECT, async {
         if let Some(mut c) = cached
@@ -123,6 +124,10 @@ pub(super) async fn stream(
         'submit: loop {
             let mut body = json!({"type":"response.create","model":model,"store":false,
                 "include":["reasoning.encrypted_content"]});
+            if tools {
+                body["tools"] = json!([crate::agent::definition()]);
+                body["parallel_tool_calls"] = json!(false);
+            }
             if let Some(id) = &parent {
                 body["previous_response_id"] = json!(id);
                 body["input"] = json!(&history[start..]);

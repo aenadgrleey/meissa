@@ -1,4 +1,5 @@
-//! Text-only OpenAI Responses over WebSocket. Each provider owns a bounded pool.
+//! OpenAI Responses over WebSocket. Each provider owns a bounded pool.
+mod agent;
 mod error;
 mod websocket;
 use dialog_segment::ProviderError;
@@ -55,7 +56,32 @@ impl DialogSegment for OpenAi {
         self.log.id()
     }
 
-    async fn send(&self, mut messages: Vec<Message>) -> Result<()> {
+    async fn send(&self, messages: Vec<Message>) -> Result<()> {
+        self.start(messages, None)
+    }
+
+    async fn send_with_exec(
+        &self,
+        messages: Vec<Message>,
+        exec: Arc<dyn dialog_segment::Exec>,
+    ) -> Result<()> {
+        self.start(messages, Some(exec))
+    }
+
+    async fn cancel(&self) -> Result<()> {
+        if let Some(cancel) = &self.state.lock().unwrap().cancel {
+            cancel.send_replace(true);
+        }
+        Ok(())
+    }
+}
+
+impl OpenAi {
+    fn start(
+        &self,
+        mut messages: Vec<Message>,
+        exec: Option<Arc<dyn dialog_segment::Exec>>,
+    ) -> Result<()> {
         let (cancel, mut cancelled) = watch::channel(false);
         let (mut history, connection, sent_prompt) = {
             let mut state = self.state.lock().unwrap();
@@ -91,7 +117,7 @@ impl DialogSegment for OpenAi {
             let result = tokio::select! {
                 biased;
                 _ = cancelled.changed() => None,
-                response = websocket::stream(endpoint,connection,&model,&history,start,&log) => Some(response),
+                response = agent::run(endpoint, connection, &model, &mut history, start, &log, exec) => Some(response),
             };
             let mut state = state.lock().unwrap();
             state.cancel = None;
@@ -104,8 +130,7 @@ impl DialogSegment for OpenAi {
                 return;
             }
             match result {
-                Some(Ok((answer, output, connection))) => {
-                    state.history.extend(output);
+                Some(Ok((answer, connection))) => {
                     state.connection = Some(connection);
                     state.sent_prompt = true;
                     log.push(Event::Answer(answer));
@@ -118,13 +143,6 @@ impl DialogSegment for OpenAi {
                 None => log.push(Event::Cancelled),
             }
         });
-        Ok(())
-    }
-
-    async fn cancel(&self) -> Result<()> {
-        if let Some(cancel) = &self.state.lock().unwrap().cancel {
-            cancel.send_replace(true);
-        }
         Ok(())
     }
 }
@@ -147,7 +165,10 @@ fn consume(event: Value, log: &EventLog) -> Result<Option<(String, Vec<Value>)>>
                 .flatten()
                 .filter_map(|p| p["text"].as_str().or_else(|| p["refusal"].as_str()))
                 .collect();
-            ensure!(!answer.is_empty(), "No answer in completed response");
+            ensure!(
+                !answer.is_empty() || output.iter().any(|v| v["type"] == "function_call"),
+                "No answer or tool call in completed response"
+            );
             return Ok(Some((answer, output.clone())));
         }
         Some("response.failed" | "response.incomplete" | "error") => {

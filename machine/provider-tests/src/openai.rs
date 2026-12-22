@@ -76,7 +76,7 @@ async fn serve(tcp: TcpStream, log: Requests) {
         assert_eq!(body["type"], "response.create");
         assert_eq!(body["store"], false);
         assert_eq!(body["model"], "fake");
-        for key in ["stream", "stream_id", "tools"] {
+        for key in ["stream", "stream_id"] {
             assert!(body.get(key).is_none());
         }
         let n = {
@@ -85,7 +85,38 @@ async fn serve(tcp: TcpStream, log: Requests) {
             sent.len()
         };
         let input = body["input"].as_array().unwrap();
-        let prompt = input.last().unwrap()["content"].as_str().unwrap();
+        let last = input.last().unwrap();
+        if let Some(tools) = body.get("tools") {
+            assert_eq!(tools.as_array().unwrap().len(), 1);
+            assert_eq!(tools[0]["name"], "exec");
+            assert_eq!(body["parallel_tool_calls"], false);
+            if last["type"] == "function_call_output" {
+                assert_eq!(body["previous_response_id"], "resp_tool");
+                assert_eq!(input.len(), 1);
+                assert_eq!(last["call_id"], "provider-1");
+                if last_input == "exec-drop" {
+                    return;
+                }
+                let result: Value = serde_json::from_str(last["output"].as_str().unwrap()).unwrap();
+                let reply = result["status"].as_str().unwrap();
+                let done = frame(
+                    json!({"type":"response.completed","response":{"id":"resp_done","output":[
+                        {"type":"message","role":"assistant","content":[{"type":"output_text","text":reply}]}
+                    ]}}),
+                );
+                ws.send(done).await.unwrap();
+                parent = Some("resp_done".to_string());
+            } else {
+                last_input = last["content"].as_str().unwrap().to_string();
+                let args = json!({"argv":["/usr/bin/touch","marker"]});
+                let call = json!({"type":"function_call","name":"exec","call_id":"provider-1","arguments":args.to_string()});
+                ws.send(frame(json!({"type":"response.completed","response":{"id":"resp_tool","output":[call]}}))).await.unwrap();
+                parent = Some("resp_tool".to_string());
+            }
+            continue;
+        }
+        let prompt = last["content"].as_str().unwrap();
+        assert!(!prompt.starts_with("exec-"));
         let previous = body["previous_response_id"].as_str();
         if previous.is_some() {
             assert_eq!(previous, parent.as_deref());

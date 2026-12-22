@@ -962,3 +962,93 @@ async fn imported_history_survives_restart_without_executing_old_turns() -> Resu
     assert_eq!(store.since(0)?.len(), records.len());
     Ok(())
 }
+
+async fn exercise_exec(approve: bool, disconnect: bool) -> Result<()> {
+    let server = openai::Server::start().await;
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("exec.db");
+    let marker = temp.path().join("marker");
+    let store = DialogStore::open(&path)?;
+    let (agents, providers) = registries(&store);
+    providers.add("local", ProviderConfig::Fixture(server.port))?;
+    agents.add("test", "local", "")?;
+    let id = create(&store)?;
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let prompt = if disconnect { "exec-drop" } else { "exec-test" };
+    let _registration = store.send_with_exec(id, prompt.into(), temp.path().to_owned(), tx)?;
+    let review = async {
+        let request = rx.recv().await.unwrap();
+        assert_eq!(request.cwd, temp.path().canonicalize()?);
+        assert_eq!(request.argv, ["/usr/bin/touch", "marker"]);
+        assert!(!marker.exists());
+        let state: String = store.db().query_row(
+            "SELECT status FROM exec_calls WHERE id=?",
+            [request.id.to_string()],
+            |r| r.get(0),
+        )?;
+        assert_eq!(state, "requested");
+        request.decision.send(approve).unwrap();
+        Ok::<_, anyhow::Error>(())
+    };
+    timeout(Duration::from_secs(12), async {
+        tokio::try_join!(drain(&store), review)
+    })
+    .await??;
+    let expected = if approve { "exited" } else { "denied" };
+    assert_eq!(marker.exists(), approve);
+    let calls = server.requests();
+    assert_eq!(calls.len(), 2);
+    let result: String = store
+        .db()
+        .query_row("SELECT result FROM exec_calls", [], |r| r.get(0))?;
+    assert_eq!(calls[1]["input"][0]["output"], result);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&result)?["status"],
+        expected
+    );
+    let records = store.since(0)?;
+    assert!(!records.iter().any(|r| matches!(
+        r.envelope.event,
+        Event::ToolCallStarted { .. } | Event::ToolCallFinished { .. }
+    )));
+    if disconnect {
+        assert!(matches!(
+            records.last().unwrap().envelope.event,
+            Event::ProviderFailed {
+                error: ProviderError::DeliveryUnknown,
+                ..
+            }
+        ));
+        std::fs::remove_file(&marker)?;
+        drop(agents);
+        drop(providers);
+        drop(store);
+        let store = DialogStore::open(&path)?;
+        drain(&store).await?;
+        store.append(id, Event::Retry)?;
+        drain(&store).await?;
+        assert!(!marker.exists());
+        assert_eq!(server.requests().len(), 2);
+    } else {
+        assert!(
+            matches!(&records.last().unwrap().envelope.event,Event::Answer{text} if text==expected)
+        );
+        send(&store, id, "plain turn")?;
+        drain(&store).await?;
+        assert!(server.requests()[2].get("tools").is_none());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn exec_requires_approval_and_returns_a_persisted_result() -> Result<()> {
+    exercise_exec(true, false).await
+}
+#[tokio::test]
+async fn denied_exec_never_starts_a_process() -> Result<()> {
+    exercise_exec(false, false).await
+}
+#[tokio::test]
+async fn interrupted_followup_never_repeats_the_command() -> Result<()> {
+    exercise_exec(true, true).await
+}

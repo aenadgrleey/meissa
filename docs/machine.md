@@ -1,8 +1,8 @@
 # Machine: first local agent
 
-The [Machine library](../machine/README.md) implements text-only OpenAI and Claude segments and persists dialog events in SQLite. The [CLI](../cli/README.md) can resume a conversation after a restart. The tool loop and its first tool, `exec`, are planned. The [direct probe](../experiments/openai-direct/README.md) tested sign-in and a synthetic tool result.
+The [Machine library](../machine/README.md) implements OpenAI and text-only Claude segments and persists dialog events in SQLite. The [CLI](../cli/README.md) can resume a conversation after a restart. The [one-shot OpenAI loop](cli.md#one-shot-exec) supports local exec with per-call approval. The [direct probe](../experiments/openai-direct/README.md) tested sign-in and a synthetic tool result.
 
-Nash chose a provider-independent model, a single entry point for shell execution and one batch for all pending messages. The approval flow and tool execution model below are proposals.
+Nash chose a provider-independent model, a single entry point for shell execution and one batch for all pending messages. The wider approval and sync design below remains a proposal.
 
 The [CLI design](cli.md) runs Shared Core and a Machine node in the `--machine` process. Each terminal Remote is a separate node. Closing the last terminal leaves Machine running.
 
@@ -23,7 +23,7 @@ flowchart TB
 
 ## C4 level 3: components
 
-The diagram shows today's journal reader alongside planned tools and sync. The [scheduling design](dialog-scheduling.md) describes the move to durable projections.
+The diagram shows today's journal reader and OpenAI tool loop alongside planned sync. The [scheduling design](dialog-scheduling.md) describes the move to durable projections.
 
 ```mermaid
 flowchart TB
@@ -52,7 +52,7 @@ flowchart TB
         segment -->|backfill and live events| executor
         claude["Claude adapter"] -. implements .-> provider
         openai["OpenAI adapter"] -. implements .-> provider
-        openai --> runtime["Native runtime · planned"]
+        openai --> runtime["OpenAI tool loop"]
         runtime <-->|call, result| exec["Exec"]
         exec <--> terminal["Terminal"]
     end
@@ -144,10 +144,11 @@ Proposed persistence:
 
 ### Native segment
 
-- `Runtime` owns the loop. It passes Meissa messages and the sole tool definition to the model client inside the native segment. It waits for complete arguments, emits a tool call, receives its result and continues until a final answer or failure.
-- The internal model client streams Meissa events such as text deltas, complete tool calls, completion and failure. The adapter translates wire types and handles authentication. It has no database handle. Use a scripted provider for tests and try direct OpenAI first. The choice for the full product remains open.
-- `Exec` validates the command. `Terminal` is the sole shell entry point. Require independent review and explicit approval of the exact command and destination before execution. Publish the approval request through the dialog log for the CLI. A denial returns a tool result without starting a process. Local execution only. The wider product requires [phone approval](priorities.md).
-- Agent instructions, provider, model and permissions belong to the Machine. Record the provider and model used for each batch. Machine stores provider configuration in SQLite. Credential material stays outside the database.
+The [OpenAI implementation](../machine/openai/src/agent.rs) accepts only complete function calls. A [Machine handler](../machine/orchestrator/src/exec.rs) associates a single-use approval channel with one message. Local commands and results stay in a private table keyed by answer start and provider call ID. The CLI controller confirms each request over its own socket. The shared journal carries the completed answer. Cross-device approvals and cold reconstruction of native tool items remain open.
+
+- The OpenAI loop offers one tool, `exec`, for up to six sequential calls. It sends each result back to the model over the Responses WebSocket. A denial is a tool result. No process starts on denial.
+- The [terminal](../machine/orchestrator/src/terminal.rs) starts the approved executable with literal arguments. The caller must check the working directory and arguments on every request. See the [one-shot protocol](cli.md#one-shot-exec).
+- Agent instructions and provider settings belong to Machine. Credential material stays outside the database. [Phone approval](priorities.md) remains planned.
 
 ### Local journal and proposed tool events
 

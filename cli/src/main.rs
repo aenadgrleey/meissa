@@ -11,7 +11,7 @@ use std::path::PathBuf;
 const HELP: &str = "Usage: meissa [--machine | --tui | --oneshot | --keep-alive]
   --machine      Start the local Machine on ~/.meissa/default.sock
   --tui          Connect an interactive terminal (default)
-  --oneshot      Read one JSON line and stream the result
+  --oneshot      Stream one JSON request's result and handle optional exec approvals
   --keep-alive   Read JSON lines until EOF and finish outstanding requests
 
 JSON: {\"id\":\"1\",\"agent\":\"writer\",\"text\":\"Hello\"}

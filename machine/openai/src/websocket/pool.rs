@@ -240,6 +240,13 @@ impl DialogSegment for Lease {
     async fn send(&self, messages: Vec<Message>) -> Result<()> {
         self.segment().send(messages).await
     }
+    async fn send_with_exec(
+        &self,
+        messages: Vec<Message>,
+        exec: Arc<dyn dialog_segment::Exec>,
+    ) -> Result<()> {
+        self.segment().send_with_exec(messages, exec).await
+    }
     async fn cancel(&self) -> Result<()> {
         self.segment().cancel().await
     }

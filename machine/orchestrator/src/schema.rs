@@ -44,6 +44,11 @@ pub(crate) fn init(db: &mut Connection) -> Result<Uuid> {
     tx.execute_batch(
         "
         CREATE INDEX IF NOT EXISTS event_causes ON events(caused_by) WHERE caused_by IS NOT NULL;
+        CREATE TABLE IF NOT EXISTS exec_calls (
+            id TEXT PRIMARY KEY, answer_start TEXT NOT NULL REFERENCES events(event_id),
+            provider_call TEXT NOT NULL, cwd TEXT NOT NULL, argv TEXT NOT NULL,
+            status TEXT NOT NULL, result TEXT,
+            UNIQUE(answer_start,provider_call));
         CREATE TABLE IF NOT EXISTS dialog_summaries (
             event_id TEXT PRIMARY KEY REFERENCES events(event_id), text TEXT NOT NULL
         );",

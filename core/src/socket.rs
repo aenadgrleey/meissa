@@ -1,4 +1,4 @@
-use crate::{Reply, Request};
+use crate::{ExecPrompt, Reply, Request};
 use anyhow::{Context, Result, bail, ensure};
 use dialog_events::{DialogEvent, Envelope, Publication};
 use futures_util::{SinkExt, StreamExt};
@@ -22,6 +22,12 @@ pub enum Frame<T = DialogEvent> {
     Ready { has_agents: bool },
     Result(Result<Reply, String>),
     Event(Publication<T>),
+    Approval(ExecPrompt),
+}
+
+pub enum Update {
+    Event(Envelope),
+    Approval(ExecPrompt),
 }
 
 // LinesCodec keeps partial input across cancelled select branches.
@@ -53,7 +59,7 @@ impl Connection {
 /// One outstanding operation per socket. Streaming events may precede its reply.
 pub struct MeissaClient {
     socket: Connection,
-    pending: VecDeque<Envelope>,
+    pending: VecDeque<Update>,
     pub has_agents: bool,
 }
 
@@ -88,20 +94,29 @@ impl MeissaClient {
         self.socket.write(&op).await?;
         loop {
             match self.receive().await? {
-                Frame::Event(event) => self.pending.push_back(event.into()),
+                Frame::Event(event) => self.pending.push_back(Update::Event(event.into())),
+                Frame::Approval(prompt) => self.pending.push_back(Update::Approval(prompt)),
                 Frame::Result(reply) => return reply.map_err(anyhow::Error::msg),
                 Frame::Ready { .. } => bail!("Unexpected Meissa greeting"),
             }
         }
     }
 
-    pub async fn next_event(&mut self) -> Result<Envelope> {
+    pub async fn next_update(&mut self) -> Result<Update> {
         if let Some(event) = self.pending.pop_front() {
             return Ok(event);
         }
-        let Frame::Event(event) = self.receive().await? else {
-            bail!("Unexpected Meissa reply")
-        };
-        Ok(event.into())
+        match self.receive().await? {
+            Frame::Event(event) => Ok(Update::Event(event.into())),
+            Frame::Approval(prompt) => Ok(Update::Approval(prompt)),
+            _ => bail!("Unexpected Meissa reply"),
+        }
+    }
+
+    pub async fn next_event(&mut self) -> Result<Envelope> {
+        match self.next_update().await? {
+            Update::Event(event) => Ok(event),
+            Update::Approval(_) => bail!("Unexpected approval request"),
+        }
     }
 }
