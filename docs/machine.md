@@ -4,6 +4,8 @@ Design snapshot, 2026-12-21. The [transport experiment](../experiments/agent-ses
 
 Nash chose a provider-independent model, a single entry point for shell execution and one batch for all pending messages. The approval flow and tool execution model below are proposals.
 
+The [CLI design](cli.md) runs Shared Core and a Machine node in the `--machine` process. Each terminal Remote is a separate node. Closing the last terminal leaves Machine running. The diagrams below show the current in-process experiment.
+
 ## C4 levels 1 and 2: context and containers
 
 The user talks to Meissa. Meissa sends context to an LLM provider and runs approved commands on the user's Mac. The local build has one Rust process with a CLI and one SQLite database. Credentials stay in Keychain. The Server, sync and Android belong to the [wider system](architecture.md) and do not participate in this milestone.
@@ -25,8 +27,10 @@ The diagram shows today's journal reader alongside planned tools and sync. The [
 ```mermaid
 flowchart TB
     user["User"] <--> cli
-    subgraph machine["Machine · one Rust process"]
-        cli["CLI"] <-->|commands and events| store["DialogStore"]
+    subgraph machine["meissa-lab · one Rust process"]
+        cli["PlainTerminal"] <-->|Intents and rendering| client["InteractiveApp"]
+        client <-->|Effects and changes| local["LocalClient"]
+        local <-->|commands and events| store["DialogStore"]
         sync["Sync · later"] <-.->|replicated events| store
         store -->|history and new events| projections["Machine projections"]
         projections -->|changed dialogs and provider deadlines| orchestrator["DialogOrchestrator"]

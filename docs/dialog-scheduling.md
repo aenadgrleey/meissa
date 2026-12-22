@@ -1,6 +1,6 @@
 # Scheduling dialogs from projections
 
-Design decision, 2026-12-22. The [current orchestrator](../machine/orchestrator/src/orchestrator.rs) still replays the journal and holds every dialog in memory. The first step is implemented in memory. SQLite projections and CLI migration are planned.
+Design decision, 2026-12-22. The [current orchestrator](../machine/orchestrator/src/orchestrator.rs) still replays the journal and holds every dialog in memory. The first step is implemented in memory. SQLite projections are planned. The [interactive app](../remote/README.md) now owns terminal state.
 
 **Work must remain discoverable until handled.** A notification wakes the orchestrator. The database tells it what still needs attention. A blocked queue keeps its inputs. A started request keeps its identity until its outcome is known. Closing the last UI subscription has no effect on either.
 
@@ -120,4 +120,4 @@ The projection converts the tick timestamp from milliseconds to the seconds used
 1. Implemented in memory. Tests cover task ownership, startup, retry and the effect of provider pauses on each action.
 2. Build the SQLite projections alongside it. Compare effects and selected IDs after each event and after a rebuild. Test rollback with no notification, restart midway through a rebuild and an up-to-date restart with no history scan.
 3. Switch scheduling to the indexed query. Test coalesced wakes, an unobserved dialog behind a page of busy dialogs, a late arrival during dispatch, completion racing a wake, an expired pause and cancellation across restart. Assert one send per selected batch and zero sends during recovery.
-4. Move CLI reads to bounded queries for dialog lists and history, indexed existence checks and provider pause reads. Keep live text separate. The CLI and scheduler share local SQLite without a network service.
+4. The lab uses the dialog index for existence checks and paged history reads. Bound the history shown by the view and replace the remaining journal scan for the dialog list and provider pauses. Keep live text separate. The planned [terminal node](cli.md#local-startup) connects to Shared Core through a socket.

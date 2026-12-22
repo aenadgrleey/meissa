@@ -2,6 +2,8 @@
 
 This CLI runs the [Machine dialog orchestrator](../../machine/orchestrator/README.md) with the text-only adapters. There is no server, sync, plugin loader, shell tool or background daemon. The CLI stays outside the production workspace.
 
+This experiment starts the terminal client and Machine together. Here, closing stdin shuts down both. In the [planned split](../../docs/cli.md#first-implementation-slice) each terminal is an independent node and closing it leaves the host running. The [four planned modes](../../docs/cli.md) belong to the future `meissa` binary. The current `meissa-lab` executable accepts a database path or `--help`.
+
 ## Run from the repository root
 
 Run `cargo run --locked --manifest-path experiments/machine/Cargo.toml -- experiments/machine/local.db`. Use a new private database in a trusted directory. Opening a database can resume pending requests and launch configured executables. Dialogs, summaries and instructions are plaintext. Only one process can own the database. Live sends and summarization consume provider usage.
@@ -27,7 +29,7 @@ Reopen the same database in the same working directory. Use `/list`, `/use DIALO
 
 ## How the CLI talks to Machine
 
-The [CLI](src/main.rs) starts one [DialogOrchestrator](../../machine/orchestrator/src/orchestrator.rs) in the same process. Both share a `DialogStore`. There is no request and response channel between the CLI and the executor.
+The [host](src/main.rs) starts one [DialogOrchestrator](../../machine/orchestrator/src/orchestrator.rs) and an [interactive app](../../remote/README.md). [PlainTerminal](src/terminal.rs) translates lines into intents and renders the resulting changes. A trusted [LocalClient](src/client.rs) executes the app's effects and observes the shared `DialogStore`. Each client has an independent cursor.
 
 | Input or output | Path |
 | --- | --- |
@@ -35,7 +37,9 @@ The [CLI](src/main.rs) starts one [DialogOrchestrator](../../machine/orchestrato
 | `/new`, plain text, `/switch`, `/cancel`, `/retry`, `/resume` | Append a durable command. The orchestrator projects the new journal records and selects effects. |
 | Streaming text | The driver emits `AnswerDelta` on `live()`. The CLI checks its cause against the current answer start before printing. |
 | Final answer and feedback | The executor commits the outcome to SQLite. The CLI follows its own sequence and prints any missing answer suffix or feedback. |
-| `/list`, `/use`, `/history` | Read the journal from the beginning. Selection is local to the CLI and does not restrict output from other dialogs. |
+| `/list` | Scan the journal once in pages for dialog creation and provider availability. |
+| `/use` | Check the dialog index. Selection affects input only. |
+| `/history` | Read pages for the selected dialog and print its entire history. Show agent changes when switches take effect. |
 | `/quit` or EOF | Stop accepting commands and drain eligible work. Ctrl+C also requests cancellation of the selected dialog. |
 
 A local one-second tick checks provider deadlines in memory. The CLI sees a committed `ResumeProvider` when a pause expires. Ticks never enter the journal or the live text stream. See [dialog scheduling](../../docs/dialog-scheduling.md) for cancellation races and restart behavior.

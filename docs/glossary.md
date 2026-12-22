@@ -5,9 +5,14 @@ One word per thing. If a doc, a chat or the code needs a new word, add it here f
 ## Parts of the system
 
 - **Server**: our server. An ordinary backend with Postgres. Clients sync through it.
-- **Machine**: the agent runtime, the process that runs the agent. Agent loop, tools, the LLM key. Today it runs on the user's own computer. A user can have several Machines.
-- **Remote**: the remote control. Everything the user sees and uses to control the agent and their data. Phone, tablet, desktop or terminal client. A Remote keeps a local copy of all dialogs and all user and agent tables. It never changes that copy in place. It only adds new records (a message, a tap in a tracker), shows them at once and uploads them when online. This is what keeps it local first.
-- **[Shared Core](../core/README.md)**: the planned library for local event delivery, subscriptions and per-consumer progress. Each client defines its own state and behavior.
+- **Node**: one running client. Two terminal windows running Meissa are two nodes. Each owns its state and subscriptions. Closing a node ends that instance.
+- **Machine**: a node that executes commands for the dialogs it owns. Its stable `MachineId` survives restarts. A user can have several Machines.
+- **Remote**: a node that lets a user or program interact with Meissa. Terminal, desktop, phone and headless clients are Remotes. Each builds its own projections from [authorized events](../contracts/remote/README.md) and may submit commands.
+- **InteractiveApp**: optional Rust code shared by desktop and terminal clients. It manages selection, drafts and user actions.
+- **TUI**: the terminal user interface. It is the [terminal Remote](cli.md) and owns the current selection, input and display.
+- **[Shared Core](../core/README.md)**: the planned local data and event delivery layer shared by nodes on one device. It manages access to the journal, subscriptions and eventually sync.
+- **MeissaClient**: the interface a node uses to append events, query data and observe changes through Shared Core.
+- **Default endpoint**: the per-user Unix domain socket at `~/.meissa/default.sock` for local clients in separate processes.
 
 ## Conversations
 

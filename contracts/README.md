@@ -1,6 +1,6 @@
 # Contracts
 
-[Dialog events](events/src/lib.rs) define the Rust contract for Machine and future clients. [Event derive](event-derive/src/lib.rs) requires exactly one of each attribute on every variant. The scope list must be nonempty and cannot repeat a group.
+The [Remote contract](remote/README.md) describes published events for clients in any language. [Dialog events](events/src/lib.rs) also include internal Machine events and legacy replay formats. [Event derive](event-derive/src/lib.rs) requires exactly one of each attribute on every variant. The scope list must be nonempty and cannot repeat a group.
 
 | Attribute | Meaning |
 |---|---|

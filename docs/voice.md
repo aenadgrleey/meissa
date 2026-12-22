@@ -83,7 +83,7 @@ The context manager can start small. Keep the last sent frame per session, the l
 
 ### Revision protocol
 
-The [thermostat](../experiments/voice/blitz-agent/src/protocol.rs) uses one layout for the GUI and the text projection. It does not need a second virtual DOM, a terminal process or screen capture. For Compose, first derive both representations from the same block state and use layout or semantics for the actual visible range. A second independent app runtime could drift from what the user sees.
+The [desktop and terminal design](../remote/README.md#one-ui-description-two-renderers) derives voice context from the active desktop or terminal layout. The [thermostat](../experiments/voice/blitz-agent/src/protocol.rs) uses one layout for the GUI and the text projection. It does not need a second virtual DOM, a terminal process or screen capture. For Compose, first derive both representations from the same block state and use layout or semantics for the actual visible range. A second independent app runtime could drift from what the user sees.
 
 1. Send a full screen at connection or resync. Name items by stable domain IDs. Scope revisions by Remote and view instance. A screen revision and a record's `server_seq` have different meanings.
 2. Coalesce intermediate changes while speech is busy. Diff the latest frame against the last one sent to this subscriber. Each changed ID carries its old value under `-` and new value under `+`. Addition and removal use one side each. Replace the full intent catalog even when the element diff is empty.

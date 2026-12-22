@@ -1,0 +1,33 @@
+# Draft only. Requires a server publication table and authenticated actor claims.
+# One row per authorized Remote and event. The payload stays encrypted in data.
+config:
+  edition: 3
+
+streams:
+  remote_events:
+    auto_subscribe: true
+    query: |
+      SELECT id, event_id, event_type, event_version, created_at, data
+      FROM remote_publications
+      WHERE owner_id = auth.user_id()
+        AND recipient_id = auth.parameter('actor_id')
+        AND auth.parameter('actor_kind') = 'remote'
+        AND (
+          event_type = 'Created'
+          OR event_type = 'Switch'
+          OR event_type = 'Message'
+          OR event_type = 'Cancel'
+          OR event_type = 'Retry'
+          OR event_type = 'ResumeProvider'
+          OR event_type = 'ProviderFailed'
+          OR event_type = 'AnswerStarted'
+          OR event_type = 'SummaryStarted'
+          OR event_type = 'Answer'
+          OR event_type = 'SummaryFinished'
+          OR event_type = 'Switched'
+          OR event_type = 'Cancelled'
+          OR event_type = 'DeliveryUncertain'
+          OR event_type = 'CommandAccepted'
+          OR event_type = 'CommandRejected'
+          OR event_type = 'CommandFailed'
+        )
