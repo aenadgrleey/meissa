@@ -943,6 +943,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 
 [[package]]
+name = "meissa-interactive"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dialog-events",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "meissa-openai-auth"
 version = "0.1.0"
 dependencies = [

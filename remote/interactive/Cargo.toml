@@ -1,0 +1,13 @@
+[package]
+name = "meissa-interactive"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+dialog-events = { path = "../../contracts/events" }
+tokio = { version = "1", features = ["macros", "rt"] }
+
+[dev-dependencies]
+uuid = { version = "1", features = ["v4"] }

@@ -289,12 +289,39 @@ impl DialogStore {
         self.page(after, i64::MAX, -1)
     }
 
-    pub(crate) fn page(&self, after: i64, through: i64, limit: i64) -> Result<Vec<Record>> {
+    pub fn has_dialog(&self, id: Uuid) -> Result<bool> {
+        Ok(!id.is_nil()
+            && self
+                .db()
+                .prepare_cached("SELECT 1 FROM events WHERE dialog=?")?
+                .exists([id.to_string()])?)
+    }
+
+    /// Read one dialog in journal order using the (dialog, seq) index.
+    pub fn dialog_page(
+        &self,
+        id: Uuid,
+        after: i64,
+        through: i64,
+        limit: u32,
+    ) -> Result<Vec<Record>> {
         let db = self.db();
-        let mut q = db.prepare(
+        let mut q = db.prepare_cached(
+            "SELECT seq,dialog,payload,event_id,created_at,caused_by,recipients FROM events
+             WHERE dialog=? AND seq>? AND seq<=? ORDER BY seq LIMIT ?",
+        )?;
+        self.records(q.query(params![id.to_string(), after, through, limit])?)
+    }
+
+    pub fn page(&self, after: i64, through: i64, limit: i64) -> Result<Vec<Record>> {
+        let db = self.db();
+        let mut q = db.prepare_cached(
             "SELECT seq,dialog,payload,event_id,created_at,caused_by,recipients FROM events WHERE seq>? AND seq<=? ORDER BY seq LIMIT ?",
         )?;
-        let mut rows = q.query([after, through, limit])?;
+        self.records(q.query([after, through, limit])?)
+    }
+
+    fn records(&self, mut rows: rusqlite::Rows<'_>) -> Result<Vec<Record>> {
         let mut records = vec![];
         while let Some(row) = rows.next()? {
             let event: Event = serde_json::from_str(row.get_ref(2)?.as_str()?)?;
