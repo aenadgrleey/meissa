@@ -1,6 +1,6 @@
 # Dialog orchestrator
 
-The [Machine CLI](../../experiments/machine/README.md) is one client of this library. The host opens a [DialogStore](src/store.rs), configures [providers and agents](src/registry.rs) and runs one [DialogOrchestrator](src/orchestrator.rs) per store. An empty registry is valid.
+The [Machine CLI](../../cli/README.md) is one client of this library. The host opens a [DialogStore](src/store.rs), configures [providers and agents](src/registry.rs) and runs one [DialogOrchestrator](src/orchestrator.rs) per store. An empty registry is valid.
 
 Clients append `Created`, `Message`, `Switch`, `Retry` and `Cancel` to a dialog. `ResumeProvider` uses the nil dialog ID. Subscribe before reading the journal with `since` and keep the last applied sequence. Notifications can coalesce. `live()` provides ephemeral envelopes to trusted local observers. Each `AnswerDelta` refers to its `AnswerStarted` UUID. A slow or late subscriber may miss updates. The committed answer is authoritative.
 

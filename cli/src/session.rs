@@ -1,23 +1,25 @@
-//! Trusted, in-process adapter for the lab. Each Remote has its own subscriptions.
+//! One local peer, with its own journal cursor and live subscription.
 use anyhow::{Result, ensure};
+use dialog_orchestrator::Recipient;
 use dialog_orchestrator::{
     AgentRegistry, DialogStore, Envelope, Event, ProviderAvailability, ProviderConfig,
     ProviderRegistry, Segment,
 };
-use meissa_interactive::{Change, Client, Directory, Effect, ProviderInfo, Registration, history};
+use meissa_core::{Connection, Directory, Frame, ProviderInfo, Registration, Reply, Request};
 use tokio::sync::{broadcast, watch};
 use uuid::Uuid;
 
-pub struct LocalClient {
+pub struct Session {
     store: DialogStore,
     agents: AgentRegistry,
     providers: ProviderRegistry,
     changes: watch::Receiver<i64>,
     live: broadcast::Receiver<Envelope>,
     seen: i64,
+    recipient: Recipient,
 }
 
-impl LocalClient {
+impl Session {
     pub fn new(store: DialogStore) -> Self {
         let mut changes = store.subscribe();
         let seen = *changes.borrow_and_update();
@@ -27,6 +29,7 @@ impl LocalClient {
             changes,
             live: store.live(),
             seen,
+            recipient: Recipient::Remote(Uuid::new_v4()),
             store,
         }
     }
@@ -35,17 +38,17 @@ impl LocalClient {
         Ok(!self.agents.list()?.is_empty())
     }
 
-    fn register(&self, registration: Registration) -> Result<Change> {
+    fn register(&self, registration: Registration) -> Result<Reply> {
         match registration {
             Registration::Claude { name, binary, home } => {
                 self.providers
                     .add(&name, ProviderConfig::Claude { binary, home })?;
-                Ok(Change::ProviderAdded(name))
+                Ok(Reply::ProviderAdded(name))
             }
             Registration::OpenAi { name, account } => {
                 self.providers
                     .add(&name, ProviderConfig::OpenAi { account })?;
-                Ok(Change::ProviderAdded(name))
+                Ok(Reply::ProviderAdded(name))
             }
             Registration::Agent {
                 name,
@@ -54,7 +57,7 @@ impl LocalClient {
             } => {
                 self.providers.get(&provider)?;
                 self.agents.add(&name, &provider, &instructions)?;
-                Ok(Change::AgentAdded(name))
+                Ok(Reply::AgentAdded(name))
             }
         }
     }
@@ -69,6 +72,9 @@ impl LocalClient {
             ensure!(!page.is_empty(), "Missing journal records");
             for record in page {
                 after = record.seq;
+                if record.envelope.for_publication(self.recipient).is_none() {
+                    continue;
+                }
                 availability.apply(&record.envelope.event);
                 if let Event::Created(segment) = record.envelope.event {
                     dialogs.push((record.envelope.dialog, segment));
@@ -94,27 +100,35 @@ impl LocalClient {
             dialogs,
         })
     }
-}
 
-impl Client for LocalClient {
-    fn execute(&self, effect: Effect) -> Result<Change> {
+    fn execute(&self, request: Request) -> Result<Reply> {
         let segment = |agent| Segment {
             id: Uuid::new_v4(),
             agent,
         };
-        let (id, event) = match effect {
-            Effect::Register(registration) => return self.register(registration),
-            Effect::List => return Ok(Change::Directory(self.directory()?)),
-            Effect::NewDialog(agent) => {
+        let (id, event) = match request {
+            Request::Register(registration) => return self.register(registration),
+            Request::List => return Ok(Reply::Directory(self.directory()?)),
+            Request::NewDialog(agent) => {
                 let id = Uuid::new_v4();
                 self.store.append(id, Event::Created(segment(agent)))?;
-                return Ok(Change::Selected(id));
+                return Ok(Reply::Selected(id));
             }
-            Effect::SelectDialog(id) => {
+            Request::WithHistory(agent, turns) => {
+                let id = Uuid::new_v4();
+                let context = turns
+                    .into_iter()
+                    .map(|turn| (turn.user, turn.assistant))
+                    .collect::<Vec<_>>();
+                self.store
+                    .create_with_context(id, segment(agent), &context)?;
+                return Ok(Reply::Selected(id));
+            }
+            Request::SelectDialog(id) => {
                 ensure!(self.store.has_dialog(id)?, "Unknown dialog");
-                return Ok(Change::Selected(id));
+                return Ok(Reply::Selected(id));
             }
-            Effect::History(id) => {
+            Request::History(id) => {
                 let through = *self.changes.borrow();
                 let mut after = 0;
                 let mut events = Vec::new();
@@ -122,38 +136,69 @@ impl Client for LocalClient {
                     let page = self.store.dialog_page(id, after, through, 256)?;
                     let Some(last) = page.last() else { break };
                     after = last.seq;
-                    events.extend(page.into_iter().map(|r| r.envelope.event));
+                    events.extend(
+                        page.into_iter()
+                            .filter(|r| r.envelope.for_publication(self.recipient).is_some())
+                            .map(|r| r.envelope.event),
+                    );
                     if after == through {
                         break;
                     }
                 }
-                return Ok(Change::History(history(events)));
+                return Ok(Reply::History(events));
             }
-            Effect::Send(id, text) => {
-                let seq = self
-                    .store
-                    .append(id, Event::Message(Uuid::new_v4(), text))?;
-                return Ok(Change::Queued(seq));
+            Request::Send(id, text) => {
+                let message = Uuid::new_v4();
+                self.store.append(id, Event::Message(message, text))?;
+                return Ok(Reply::Queued(message));
             }
-            Effect::SwitchAgent(id, agent) => {
+            Request::SwitchAgent(id, agent) => {
                 self.store.append(id, Event::Switch(segment(agent)))?;
-                return Ok(Change::SwitchQueued);
+                return Ok(Reply::SwitchQueued);
             }
-            Effect::Cancel(id) => (id, Event::Cancel),
-            Effect::Retry(id) => (id, Event::Retry),
-            Effect::ResumeProvider(name) => (Uuid::nil(), Event::ResumeProvider(name)),
+            Request::CancelAnswer(id, start) => {
+                self.store.cancel_answer(id, start)?;
+                return Ok(Reply::Submitted);
+            }
+            Request::Cancel(id) => (id, Event::Cancel),
+            Request::Retry(id) => (id, Event::Retry),
+            Request::ResumeProvider(name) => (Uuid::nil(), Event::ResumeProvider(name)),
         };
         self.store.append(id, event)?;
-        Ok(Change::Submitted)
+        Ok(Reply::Submitted)
     }
 
-    fn read_pending(&mut self, mut apply: impl FnMut(Envelope) -> Result<()>) -> Result<()> {
+    pub async fn serve(mut self, mut socket: Connection) -> Result<()> {
+        socket
+            .write(&Frame::<Event>::Ready {
+                has_agents: self.has_agents()?,
+            })
+            .await?;
+        loop {
+            tokio::select! {
+                command = socket.read::<Request>() => {
+                    let Some(op) = command? else { return Ok(()) };
+                    let result = self.execute(op).map_err(|e| e.to_string());
+                    socket.write(&Frame::<Event>::Result(result)).await?;
+                }
+                live = self.wait() => {
+                    // A delta can wake us before the notification for its start.
+                    self.read_pending(&mut socket).await?;
+                    if let Some(delta) = live? {
+                        publish(&mut socket, self.recipient, delta).await?;
+                    }
+                }
+            }
+        }
+    }
+
+    async fn read_pending(&mut self, socket: &mut Connection) -> Result<()> {
         let through = *self.changes.borrow_and_update();
         while self.seen < through {
             let page = self.store.page(self.seen, through, 256)?;
             ensure!(!page.is_empty(), "Missing journal records");
             for record in page {
-                apply(record.envelope)?;
+                publish(socket, self.recipient, record.envelope).await?;
                 self.seen = record.seq;
             }
         }
@@ -165,7 +210,7 @@ impl Client for LocalClient {
             return Ok(None);
         }
         tokio::select! {
-            result = self.changes.changed() => {result?; Ok(None)}
+            result = self.changes.changed() => { result?; Ok(None) }
             event = self.live.recv() => match event {
                 Ok(delta) => Ok(Some(delta)),
                 Err(broadcast::error::RecvError::Lagged(_)) => Ok(None),
@@ -175,21 +220,28 @@ impl Client for LocalClient {
     }
 }
 
+async fn publish(socket: &mut Connection, recipient: Recipient, event: Envelope) -> Result<()> {
+    if let Some(publication) = event.for_publication(recipient) {
+        socket.write(&Frame::Event(publication)).await?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn paging_preserves_unread_records_and_isolates_dialog_history() -> Result<()> {
+    #[tokio::test]
+    async fn paging_preserves_unread_records_and_isolates_dialog_history() -> Result<()> {
         let fixture = tempfile::tempdir()?;
         let store = DialogStore::open(&fixture.path().join("pages.db"))?;
-        let mut client = LocalClient::new(store.clone());
+        let mut client = Session::new(store.clone());
         client
             .providers
             .add("local", ProviderConfig::OpenAi { account: None })?;
         client.agents.add("writer", "local", "")?;
         let create = || -> Result<Uuid> {
-            let Change::Selected(id) = client.execute(Effect::NewDialog("writer".into()))? else {
+            let Reply::Selected(id) = client.execute(Request::NewDialog("writer".into()))? else {
                 anyhow::bail!("Expected a selected dialog");
             };
             Ok(id)
@@ -197,19 +249,19 @@ mod tests {
         let a = create()?;
         let b = create()?;
         for i in 0..260 {
-            client.execute(Effect::Send(a, i.to_string()))?;
+            client.execute(Request::Send(a, i.to_string()))?;
         }
-        client.execute(Effect::Send(b, "private to B".into()))?;
+        client.execute(Request::Send(b, "private to B".into()))?;
         let boundary = *store.subscribe().borrow();
-        client.execute(Effect::Send(a, "later".into()))?;
+        client.execute(Request::Send(a, "later".into()))?;
         assert_eq!(store.dialog_page(a, 0, boundary, 500)?.len(), 261);
-        assert!(client.execute(Effect::SelectDialog(Uuid::nil())).is_err());
+        assert!(client.execute(Request::SelectDialog(Uuid::nil())).is_err());
         assert!(
             client
-                .execute(Effect::SelectDialog(Uuid::new_v4()))
+                .execute(Request::SelectDialog(Uuid::new_v4()))
                 .is_err()
         );
-        let Change::History(items) = client.execute(Effect::History(a))? else {
+        let Reply::History(items) = client.execute(Request::History(a))? else {
             anyhow::bail!("Expected history");
         };
         assert_eq!(items.len(), 262);
@@ -220,30 +272,27 @@ mod tests {
                 .any(|e| matches!(e,Event::Message(_,t) if t=="private to B"))
         );
 
-        let mut accepted = 0;
-        assert!(
-            client
-                .read_pending(|_| {
-                    ensure!(accepted < 256, "Interrupted reader");
-                    accepted += 1;
-                    Ok(())
-                })
-                .is_err()
-        );
-        let mut remaining = Vec::new();
-        client.read_pending(|record| {
-            remaining.push(record.id);
-            Ok(())
-        })?;
-        assert_eq!(accepted, 256);
-        assert_eq!(
-            remaining,
-            store
-                .since(256)?
-                .into_iter()
-                .map(|r| r.envelope.id)
-                .collect::<Vec<_>>()
-        );
+        let pair = || -> Result<_> {
+            let (a, b) = tokio::net::UnixStream::pair()?;
+            Ok((Connection::new(a)?, Connection::new(b)?))
+        };
+        let (mut broken, reader) = pair()?;
+        drop(reader);
+        assert!(client.read_pending(&mut broken).await.is_err());
+        assert_eq!(client.seen, 0);
+        let (mut sender, mut reader) = pair()?;
+        let expected = store.since(0)?;
+        let read = async {
+            for record in &expected {
+                let Some(Frame::Event(event)) = reader.read::<Frame>().await? else {
+                    anyhow::bail!("Expected event")
+                };
+                assert_eq!(event.id, record.envelope.id);
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        tokio::try_join!(client.read_pending(&mut sender), read)?;
+        assert_eq!(client.seen, expected.last().unwrap().seq);
         Ok(())
     }
 }

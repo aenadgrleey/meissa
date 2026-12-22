@@ -3,3 +3,6 @@ assets/generated/
 config/
 server/powersync/cli.yaml
 /target/
+/experiments/*/target/
+/experiments/machine/*.db*
+/experiments/machine/*.sqlite*

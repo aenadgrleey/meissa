@@ -1,6 +1,6 @@
 # Meissa Machine
 
-Both text adapters implement [Provider and DialogSegment](dialog-segment/src/lib.rs). The [dialog orchestrator](orchestrator/README.md) schedules batches, persists dialog events in SQLite and recovers interrupted work. The [Machine CLI](../experiments/machine/README.md) exercises that library. The [adapter CLI](../experiments/agent-session/README.md) probes individual segments. The [Machine design](../docs/machine.md) describes the planned agent loop and tools.
+Both text adapters implement [Provider and DialogSegment](dialog-segment/src/lib.rs). The [dialog orchestrator](orchestrator/README.md) schedules batches, persists dialog events in SQLite and recovers interrupted work. The [CLI](../cli/README.md) connects every local client to one host. The [provider tests](provider-tests/README.md) check individual segments. The [Machine design](../docs/machine.md) describes the planned agent loop and tools.
 
 Run `cargo test --locked --offline --workspace` from the repository root after dependencies are cached. The [offline provider tests](provider-tests/README.md) require the installed `claude` binary on PATH. The tests use local WebSocket and HTTP servers with dummy credentials.
 

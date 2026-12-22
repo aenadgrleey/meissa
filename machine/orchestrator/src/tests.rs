@@ -912,3 +912,53 @@ async fn result_write_failure_stops_dispatch_without_resending() -> Result<()> {
     ));
     Ok(())
 }
+
+#[tokio::test]
+async fn imported_history_survives_restart_without_executing_old_turns() -> Result<()> {
+    let server = openai::Server::start().await;
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("context.db");
+    let dialog = Uuid::new_v4();
+    {
+        let store = DialogStore::open(&path)?;
+        let (agents, providers) = registries(&store);
+        providers.add("local", ProviderConfig::Fixture(server.port))?;
+        agents.add("test", "local", "")?;
+        store.create_with_context(
+            dialog,
+            Segment {
+                id: Uuid::new_v4(),
+                agent: "test".into(),
+            },
+            &[("old question".into(), "old answer".into())],
+        )?;
+        send(&store, dialog, "current")?;
+    }
+    let store = DialogStore::open(&path)?;
+    drain(&store).await?;
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0]["input"],
+        json!([
+            {"role":"user","content":"old question"},
+            {"role":"assistant","content":"old answer"},
+            {"role":"user","content":"current"}
+        ])
+    );
+    let records = store.since(0)?;
+    assert_eq!(
+        records
+            .iter()
+            .filter(|r| matches!(r.envelope.event, Event::Message(..)))
+            .count(),
+        1
+    );
+    let start = records
+        .iter()
+        .find(|r| matches!(r.envelope.event, Event::AnswerStarted { .. }))
+        .unwrap();
+    assert!(store.cancel_answer(dialog, start.envelope.id).is_err());
+    assert_eq!(store.since(0)?.len(), records.len());
+    Ok(())
+}

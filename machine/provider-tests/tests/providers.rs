@@ -452,3 +452,35 @@ async fn websocket_handshake_rejection_preserves_retry_after() -> Result<()> {
     peer.await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn fresh_claude_segment_starts_without_the_previous_conversation() -> Result<()> {
+    let server = Claude::start().await?;
+    let provider = claude_provider(&server);
+    let mut first = provider.open(fresh()).await?;
+    exchange(
+        &*first.segment,
+        &mut first.events,
+        Message::new("first"),
+        "привет",
+    )
+    .await?;
+    exchange(
+        &*first.segment,
+        &mut first.events,
+        Message::new("second"),
+        "again",
+    )
+    .await?;
+    let mut next = provider.open(fresh()).await?;
+    assert_ne!(first.segment.id(), next.segment.id());
+    exchange(
+        &*next.segment,
+        &mut next.events,
+        Message::new("first"),
+        "привет",
+    )
+    .await?;
+    assert_eq!(server.prompts(), ["first", "second", "first"]);
+    Ok(())
+}

@@ -35,9 +35,9 @@ Meissa is meant to be the one AI app you live in: every conversation with any mo
 - **Proactive instead of crowded.** The agent knows what it can build, so it offers the right tool when it sees a pattern ("you log expenses often, want a tracker?"). That replaces menus full of features you might need one day.
 - **All your data in one place.** What you say in chat, what the tools record, and what the agent imports from other services land in one database. Messages are data like any other: the agent searches them the same way it reads a tracker. It keeps no separate memory note about you. The more it sees, the less you have to type.
 
-## Try the experimental CLI
+## Try Meissa locally
 
-Try the [local Machine CLI](experiments/machine/README.md) for persistent dialogs or the [segment CLI](experiments/agent-session/README.md) for direct provider experiments. The [Meissa CLI design](docs/cli.md) describes the four planned modes of the `meissa` binary.
+Run `cargo run --locked -p meissa -- --machine` in one terminal. In another, run `cargo run --locked -p meissa -- --tui`. See the [CLI guide](cli/README.md) for setup and [JSON Lines](docs/cli.md#programmatic-clients) for scripts.
 
 ## How it is built
 

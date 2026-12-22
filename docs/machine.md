@@ -1,18 +1,19 @@
 # Machine: first local agent
 
-Design snapshot, 2026-12-21. The [transport experiment](../experiments/agent-session/README.md) exercises the segment interface. The [Machine library](../machine/README.md) implements text-only OpenAI and Claude segments and persists dialog events in SQLite. The [experimental CLI](../experiments/machine/README.md) can resume a conversation after a restart. The agent loop and its first tool, `exec`, are planned. The [direct probe](../experiments/openai-direct/README.md) tested sign-in and a synthetic tool result. It never ran a command or recovered a dialog.
+The [Machine library](../machine/README.md) implements text-only OpenAI and Claude segments and persists dialog events in SQLite. The [CLI](../cli/README.md) can resume a conversation after a restart. The tool loop and its first tool, `exec`, are planned. The [direct probe](../experiments/openai-direct/README.md) tested sign-in and a synthetic tool result.
 
 Nash chose a provider-independent model, a single entry point for shell execution and one batch for all pending messages. The approval flow and tool execution model below are proposals.
 
-The [CLI design](cli.md) runs Shared Core and a Machine node in the `--machine` process. Each terminal Remote is a separate node. Closing the last terminal leaves Machine running. The diagrams below show the current in-process experiment.
+The [CLI design](cli.md) runs Shared Core and a Machine node in the `--machine` process. Each terminal Remote is a separate node. Closing the last terminal leaves Machine running.
 
 ## C4 levels 1 and 2: context and containers
 
-The user talks to Meissa. Meissa sends context to an LLM provider and runs approved commands on the user's Mac. The local build has one Rust process with a CLI and one SQLite database. Credentials stay in Keychain. The Server, sync and Android belong to the [wider system](architecture.md) and do not participate in this milestone.
+The user talks to Meissa. Meissa sends context to an LLM provider and runs approved commands on the user's Mac. The host owns SQLite. Each client runs in a separate process. Credentials stay in Keychain. The Server, sync and Android belong to the [wider system](architecture.md) and do not participate in this milestone.
 
 ```mermaid
 flowchart TB
-    user["User"] <-->|Terminal| machine["Machine · Rust with local CLI"]
+    user["User"] <-->|Terminal| tui["meissa --tui"]
+    tui <-->|Unix socket| machine["meissa --machine"]
     remote["Remote"] <-.->|Future sync| server["Server"]
     server <-.->|Future sync| machine
     machine <-->|Read and append| db[("Local SQLite")]
@@ -27,9 +28,13 @@ The diagram shows today's journal reader alongside planned tools and sync. The [
 ```mermaid
 flowchart TB
     user["User"] <--> cli
-    subgraph machine["meissa-lab · one Rust process"]
+    subgraph terminal_client["meissa --tui"]
         cli["PlainTerminal"] <-->|Intents and rendering| client["InteractiveApp"]
-        client <-->|Effects and changes| local["LocalClient"]
+        client <-->|Effects and changes| transport["MeissaClient"]
+    end
+    transport <-->|Unix socket| local
+    subgraph machine["meissa --machine"]
+        local["Client session"]
         local <-->|commands and events| store["DialogStore"]
         sync["Sync · later"] <-.->|replicated events| store
         store -->|history and new events| projections["Machine projections"]

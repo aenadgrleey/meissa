@@ -1,6 +1,6 @@
 # Shared Core
 
-Design decision, 2026-12-22. Each running client is a [node](../docs/glossary.md#parts-of-the-system). Nodes on the same computer share one local store. The [event contract](../contracts/events/src/lib.rs) and [Machine journal](../machine/orchestrator/src/store.rs) exist today. The [interactive app](../remote/README.md) already uses a small in-process client. The common interface and process split below are planned.
+Each running client is a [node](../docs/glossary.md#parts-of-the-system). The [socket client](src/socket.rs) sends [typed requests](src/lib.rs) and receives replies and authorized events. The [host](../cli/src/host.rs) owns one SQLite store and an orchestrator. The generic node API below is a proposal.
 
 ## Node lifetime and identity
 
@@ -30,7 +30,7 @@ This sketch describes the boundary. The type names and encoding can change. Mach
 
 A snapshot can skip intermediate values. Command processing needs every eligible durable record. Use a paged journal reader with an independent position for that path. Keep ephemeral output such as `AnswerDelta` separate from both. Filter reads, subscriptions and writes at the boundary. A shared interface does not give a Remote access to provider credentials, checkpoints or private summaries.
 
-The first [CLI host](../docs/cli.md#local-startup) starts Shared Core and the Machine node together. Machine uses an in-process client. Each terminal or headless process uses a socket client. Shared Core can move to its own process later without changing `Node::run`.
+The [CLI host](../docs/cli.md#local-startup) uses DialogStore directly. The terminal and both programmatic modes use MeissaClient. Each socket has an independent journal position and live subscription.
 
 ## Shared delivery, client-owned state
 
@@ -46,7 +46,7 @@ Each client may combine durable facts with local state such as a visible screen 
 
 ## What to extract first
 
-Start with the local journal reader. The Machine orchestrator and experimental CLI already need the same delivery rules.
+Start with the local journal reader. The Machine orchestrator and CLI host already need the same delivery rules.
 
 1. Subscribe before reading. Capture a high water mark and read bounded pages in local sequence order through that mark. A wake can cover many commits.
 2. Give each consumer an independent position. Advance it after applying a page. A durable consumer must commit its position with the derived state it covers. An in-memory consumer can replay on restart.

@@ -14,6 +14,8 @@ pub(crate) fn init(db: &mut Connection) -> Result<Uuid> {
             seq INTEGER PRIMARY KEY, dialog TEXT NOT NULL, payload TEXT NOT NULL,
             event_id TEXT NOT NULL, created_at INTEGER NOT NULL, caused_by TEXT REFERENCES events(event_id)
         );
+        CREATE TABLE IF NOT EXISTS initial_context (
+            dialog TEXT PRIMARY KEY, turns TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS driver_checkpoints (
             seq INTEGER PRIMARY KEY REFERENCES events(seq), payload TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS dialog_events ON events(dialog,seq);")?;

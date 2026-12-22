@@ -2,7 +2,7 @@ use crate::clock::now_ms;
 use anyhow::{Context, Result, bail, ensure};
 pub use dialog_events::{DialogEvent as Event, Record, Segment};
 use dialog_events::{Envelope, EventId, Kind, MachineId, Recipients, Retention};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use std::{
     fs::File,
     path::Path,
@@ -114,8 +114,71 @@ impl DialogStore {
         Ok(())
     }
 
+    /// Reject a delayed headless cancellation once its specific answer has ended.
+    pub fn cancel_answer(&self, dialog: Uuid, start: EventId) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let active: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM events AS s
+             WHERE s.dialog=?1 AND s.event_id=?2 AND json_type(s.payload,'$.AnswerStarted')='object'
+             AND NOT EXISTS (SELECT 1 FROM events AS e WHERE e.dialog=s.dialog AND e.seq>s.seq
+                AND (json_type(e.payload,'$.Answer') IS NOT NULL OR e.payload=json_quote('Cancelled')
+                 OR json_type(e.payload,'$.ProviderFailed') IS NOT NULL
+                 OR json_type(e.payload,'$.DeliveryUncertain') IS NOT NULL)))",
+            params![dialog.to_string(), start.to_string()],
+            |row| row.get(0),
+        )?;
+        ensure!(active, "Answer is no longer active");
+        let (seq, _) = self.insert(&tx, dialog, Event::Cancel.into())?;
+        tx.commit()?;
+        self.changes.send_replace(seq);
+        Ok(())
+    }
+
     /// Only client commands enter through this API. The orchestrator owns results.
     pub fn append(&self, dialog: Uuid, event: Event) -> Result<i64> {
+        self.append_with_context(dialog, event, &[])
+    }
+
+    /// Seed the first segment without introducing executable Message commands.
+    pub fn create_with_context(
+        &self,
+        dialog: Uuid,
+        segment: Segment,
+        turns: &[(String, String)],
+    ) -> Result<()> {
+        let provider = crate::AgentRegistry::open(self.clone())
+            .get(&segment.agent)?
+            .provider;
+        ensure!(
+            !matches!(
+                crate::ProviderRegistry::open(self.clone()).get(&provider)?,
+                crate::ProviderConfig::Claude { .. }
+            ),
+            "Claude Code does not support imported history"
+        );
+        self.append_with_context(dialog, Event::Created(segment), turns)?;
+        Ok(())
+    }
+
+    pub(crate) fn initial_context(&self, dialog: Uuid) -> Result<Vec<(String, String)>> {
+        let json: Option<String> = self
+            .db()
+            .prepare_cached("SELECT turns FROM initial_context WHERE dialog=?")?
+            .query_row([dialog.to_string()], |r| r.get(0))
+            .optional()?;
+        Ok(match json {
+            Some(text) => serde_json::from_str(&text)?,
+            None => vec![],
+        })
+    }
+
+    fn append_with_context(
+        &self,
+        dialog: Uuid,
+        event: Event,
+        turns: &[(String, String)],
+    ) -> Result<i64> {
         let mut db = self.db();
         let tx = db.transaction()?;
         ensure!(
@@ -154,6 +217,12 @@ impl DialogStore {
                 Event::Retry | Event::Cancel => {}
                 _ => bail!("Only the orchestrator may publish results"),
             }
+        }
+        if !turns.is_empty() {
+            tx.execute(
+                "INSERT INTO initial_context VALUES (?,?)",
+                params![dialog.to_string(), serde_json::to_string(turns)?],
+            )?;
         }
         let (seq, _) = self.insert(&tx, dialog, event.into())?;
         tx.commit()?;

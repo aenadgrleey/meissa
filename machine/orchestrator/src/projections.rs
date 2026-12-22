@@ -150,7 +150,17 @@ impl Projections {
                     Event::AgentConfigurationChanged { .. } => {}
                     _ => {
                         let id = record.envelope.dialog;
-                        self.dialogs.entry(id).or_default().apply(record)?;
+                        let projection = self.dialogs.entry(id).or_default();
+                        if matches!(record.envelope.event, Event::Created(_)) {
+                            let history = self
+                                .store
+                                .initial_context(id)?
+                                .into_iter()
+                                .map(|(user, assistant)| (vec![user], assistant))
+                                .collect();
+                            projection.history = std::sync::Arc::new(history);
+                        }
+                        projection.apply(record)?;
                         dirty.insert(id);
                     }
                 }

@@ -6,13 +6,14 @@ A Remote is a [node](../docs/glossary.md#parts-of-the-system) that reads authori
 
 [meissa-interactive](interactive/src/lib.rs) is an optional Rust implementation of the interaction logic for desktop and terminal. Its MVI loop, intents, effects and view interface are private to those applications. Each window has its own selection, subscriptions and drafts, even when two windows share a dialog.
 
-The [lab host](../experiments/machine/src/main.rs) gives each `InteractiveApp` a trusted [in-process client](../experiments/machine/src/client.rs) and a temporary [PlainTerminal](../experiments/machine/src/terminal.rs). The terminal owns slash commands and formatting. The app owns [selection, answer drafts and history projection](interactive/src/state.rs). Machine owns execution.
+The [terminal process](../cli/src/main.rs) gives each `InteractiveApp` a [MeissaClient](../core/src/socket.rs) and a temporary [PlainTerminal](../cli/src/terminal.rs). The terminal owns slash commands and formatting. The app owns [selection, answer drafts and history projection](interactive/src/state.rs). Machine owns execution.
 
 ```mermaid
 flowchart LR
     view["PlainTerminal"] -->|Intent| decide["State.decide"]
-    decide -->|Effect| client["LocalClient"]
-    client <-->|Read and append| store[("DialogStore")]
+    decide -->|Effect| client["MeissaClient"]
+    client <-->|Unix socket| host["Machine host"]
+    host <--> store[("DialogStore")]
     client -->|Results and observed events| reduce["State.reduce"]
     reduce -->|State and change| view
 ```
@@ -21,7 +22,7 @@ For example, typing `/switch reviewer` produces `Intent::SwitchAgent`. The app r
 
 A view returns intents and renders accepted changes. The change argument lets a line-oriented terminal print just the new output. The app tracks the answer start UUID and discards late deltas. A committed answer supplies the full text even when the display missed a fragment.
 
-Closing a view ends that app's input loop. The lab binary still chooses to drain its embedded Machine on exit. The [two-client test](../experiments/machine/src/terminal.rs) keeps the host alive when one view disconnects. The [separate-process launch modes](../docs/cli.md) and the shared socket client are planned.
+Closing a view disconnects that client. The [two-terminal test](../cli/tests/processes.rs) verifies that another process receives the final answer and can retrieve it from history. Both [programmatic clients](../docs/cli.md#programmatic-clients) use the same socket without loading a view.
 
 ## One UI description, two renderers
 

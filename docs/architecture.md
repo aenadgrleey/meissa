@@ -1,6 +1,6 @@
 # Meissa architecture
 
-Status: working proposal. The [Machine library](../machine/README.md) supports local text segments. The [interactive app](../remote/README.md) runs inside the Machine experiment. Server sync, separate client processes and graphical rendering are planned. For now this file covers only user dialogs with the agent: who takes part, where the data lives, and how it syncs. Experiments and longer-term intent are at the end.
+Status: working proposal. The [Machine library](../machine/README.md) supports local text segments. The [interactive app](../remote/README.md) connects to Machine over a Unix socket. Server sync and graphical rendering are planned. For now this file covers only user dialogs with the agent: who takes part, where the data lives, and how it syncs. Experiments and longer-term intent are at the end.
 
 Terms are in [glossary.md](glossary.md).
 
@@ -39,7 +39,7 @@ Signing in plus receiving the key is pairing. A new Remote logs in as the same u
 
 [Shared Core](../core/README.md) will deliver authorized events and track an independent position for each consumer. A stateful client builds and owns its projections. Two clients can read the same message and derive different state, even on the same computer. Effects stay local to the client that selected them. Only the owner Machine can execute a dialog command.
 
-The [Machine implementation](dialog-scheduling.md) projects pending work and uses pure functions to select effects. A Remote can project a timeline, add local selection state, render it and decide whether to notify the user. A custom client can use a different architecture. The first shared component will be the journal reader. Projection storage and execution stay with each client.
+The [Machine implementation](dialog-scheduling.md) projects pending work and uses pure functions to select effects. A Remote can project a timeline, add local selection state, render it and decide whether to notify the user. A custom client can use a different architecture. The terminal and both programmatic modes share a socket client. Projection storage and execution stay with each client.
 
 ## Stack
 
@@ -137,7 +137,8 @@ contracts/
   remote/         Events visible to Remotes and compatibility proposal
   records/        Planned JSON Schema of record types
   server-api/     OpenAPI of the Server
-core/             Shared Core design and the node interface
+cli/              Local host, interactive terminal and JSON Lines clients
+core/             Shared client operations and socket protocol
 machine/          Rust, the agent
 server/           Rust backend, supabase/, powersync/
 remote/
@@ -149,7 +150,7 @@ docs/
 
 Every boundary between parts has a contract in `contracts/`. Whether code is generated from contracts, and how `core` reaches the Remote, is open (see [priorities.md](priorities.md)). Cargo workspace at the root, Gradle inside `remote/`.
 
-Desktop and terminal will share [one set of Dioxus components](../remote/README.md#one-ui-description-two-renderers). Each renderer lays out its own view. The current lab uses a temporary line-oriented terminal.
+Desktop and terminal will share [one set of Dioxus components](../remote/README.md#one-ui-description-two-renderers). Each renderer lays out its own view. The current TUI uses a temporary line-oriented terminal.
 
 ## The Server never reads user data
 
@@ -176,7 +177,7 @@ Each one has a pass condition written before it starts.
 
 1. **A dialog end to end.** A phone and a Machine on `meissa-dev`. Pass: a message shows up on the other device within one second at p95, 200 offline messages sync with no duplicates, nothing is deleted after a day offline, and the first deploy reaches the database.
    Confirmed on desktop. First run (two desktop clients, Rust SDK and Kotlin SDK, through an axum stand-in for the Server API): p50 about 205 ms, p95 243 to 342 ms in three of four runs, one run with a 5.7 s stall of unknown cause. Offline test passed in both directions. PowerSync Cloud reached the IPv6-only database host. Not yet checked: a day offline, a real phone. The code was removed after the run, along with its table and sync stream on `meissa-dev`. It is in git history at commit `9c54ae3`, `experiments/sync/`.
-2. **Same-computer attach.** Two terminal nodes connect to Shared Core through the default socket. Pass when one can disconnect mid-answer and the other receives it exactly once. See the [CLI acceptance test](cli.md#first-implementation-slice).
+2. **Same-computer attach.** Two terminal nodes connect to Shared Core through the default socket. The [CLI process test](../cli/tests/processes.rs) verifies that when one disconnects mid-answer, the other receives the result.
 3. **Machine on the Rust SDK.** The Machine keeps its copy with the PowerSync Rust SDK. Pass: one run reads the dialog from the local copy, writes the answer, and the answer shows up on a Remote.
 
 ### Voice experiments

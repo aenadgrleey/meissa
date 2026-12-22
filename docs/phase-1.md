@@ -12,7 +12,7 @@ See the [first local Machine milestone](machine.md) for the C4 design and accept
 
 ## Done
 
-- **Machine text segments** (2026-12-21). The [experimental CLI](../experiments/agent-session/README.md) uses one segment interface for direct OpenAI and local Claude Code. Both passed the [transport experiment](../experiments/agent-session/README.md). Events are in memory. Tools and database recovery remain open.
+- **Machine text segments** (2026-12-21). OpenAI and Claude Code implement one segment interface. The [provider suite](../machine/provider-tests/README.md) retains the direct tests. The [CLI](../cli/README.md) uses persistent dialogs.
 
 - **Repo layout** (Nash, 2026-12-20). `contracts/`, `core/`, `machine/`, `server/` (with `supabase/` and `powersync/`), `remote/android/`, `experiments/`, `docs/`.
 - **Sync experiment closed** (Nash, 2026-12-20). PowerSync with Rust and Kotlin clients met its targets on desktop. The code, its table and its sync stream were removed. The result is in architecture, experiment 1, and the code is in git history at `9c54ae3`. `meissa-dev` now has no tables and its PowerSync instance has an empty sync config.

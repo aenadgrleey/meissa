@@ -6,7 +6,7 @@ A Remote reads authorized events and may submit commands. It chooses which proje
 
 The [PowerSync stream draft](../../server/powersync/remote.example.yaml) declares which durable event types can reach a Remote across devices. [Sync Streams](https://docs.powersync.com/sync/streams/overview) select rows and columns. The tables below describe the meaning of the events after decryption. Local clients can read the same events without PowerSync.
 
-The current lab uses a trusted in-process journal. The stream, server publication table, client sync and version handling below are proposals. The lab can read private replay formats that must stay on Machine.
+The [local host](../../cli/src/session.rs) filters journal and live events before writing to each socket. The PowerSync stream, server publication table, cross-device sync and version handling below are proposals.
 
 - Publish only authorized events for the destination. A narrower recipient list still applies. Use trusted routing data and the [publication rules](../README.md#routing) before creating a row. The stream is an additional filter.
 - The proposed table has one row per event and authorized Remote identity. The server assigns a stable row `id`. The event UUID `event_id` stays the same across copies. Deduplicate by event UUID. A new window does not create a new identity.

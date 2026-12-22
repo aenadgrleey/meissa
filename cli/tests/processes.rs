@@ -1,0 +1,316 @@
+use anyhow::{Context, Result, ensure};
+use provider_tests::ClaudeServer;
+use serde_json::{Value, json};
+use std::{path::Path, process::Stdio, time::Duration};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    process::{Child, Command},
+    time::timeout,
+};
+
+const WAIT: Duration = Duration::from_secs(30);
+
+fn command(home: &Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_meissa"));
+    cmd.env("HOME", home)
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .kill_on_drop(true)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    cmd
+}
+
+async fn start(home: &Path) -> Result<Child> {
+    let mut host = command(home)
+        .arg("--machine")
+        .stdin(Stdio::null())
+        .spawn()?;
+    let mut output = BufReader::new(host.stderr.take().unwrap()).lines();
+    let line = timeout(WAIT, output.next_line())
+        .await??
+        .context("No Machine greeting")?;
+    ensure!(line.starts_with("Machine listening"), "{line}");
+    Ok(host)
+}
+async fn stop(mut host: Child) -> Result<()> {
+    use rustix::process::{Pid, Signal, kill_process};
+    kill_process(
+        Pid::from_raw(host.id().unwrap() as i32).unwrap(),
+        Signal::TERM,
+    )?;
+    ensure!(
+        timeout(WAIT, host.wait()).await??.success(),
+        "Machine failed to drain"
+    );
+    Ok(())
+}
+async fn run(home: &Path, mode: &str, input: &str) -> Result<String> {
+    let mut child = command(home).arg(mode).spawn()?;
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .await?;
+    let out = timeout(WAIT, child.wait_with_output()).await??;
+    ensure!(
+        out.status.success() && out.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Ok(String::from_utf8(out.stdout)?)
+}
+async fn until(child: &mut Child, end: &str) -> Result<String> {
+    timeout(WAIT, async {
+        let mut bytes = Vec::new();
+        while !bytes.ends_with(end.as_bytes()) {
+            bytes.push(child.stdout.as_mut().unwrap().read_u8().await?);
+        }
+        Ok(String::from_utf8(bytes)?)
+    })
+    .await?
+}
+async fn setup(server: &ClaudeServer) -> Result<()> {
+    let out = run(
+        server.path(),
+        "--tui",
+        &format!(
+            "/provider local claude {} {}/profile\n/agent one local\n/agent two local Be brief\n",
+            Path::new(&server.launcher()).display(),
+            server.path().display()
+        ),
+    )
+    .await?;
+    ensure!(out.contains("Agent two added"), "{out}");
+    Ok(())
+}
+fn lines(text: &str) -> Vec<Value> {
+    text.lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+fn receipt(text: &str) -> &str {
+    text.lines()
+        .find_map(|s| s.strip_prefix("Dialog "))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn mode_selection_and_host_ownership() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let modes = ["--machine", "--tui", "--oneshot", "--keep-alive"];
+    for (i, mode) in modes.iter().enumerate() {
+        for other in &modes[i + 1..] {
+            let out = command(home.path()).args([mode, other]).output().await?;
+            assert!(!out.status.success() && out.stdout.is_empty());
+            assert!(String::from_utf8(out.stderr)?.contains("Expected one mode"));
+        }
+    }
+    for mode in [None, Some("--tui"), Some("--oneshot"), Some("--keep-alive")] {
+        let out = command(home.path()).args(mode).output().await?;
+        assert!(!out.status.success() && out.stdout.is_empty());
+        assert!(String::from_utf8(out.stderr)?.contains("Start it with: meissa --machine"));
+    }
+    assert!(!home.path().join(".meissa").exists());
+    let host = start(home.path()).await?;
+    let duplicate = timeout(WAIT, command(home.path()).arg("--machine").output()).await??;
+    assert!(
+        !duplicate.status.success()
+            && String::from_utf8(duplicate.stderr)?.contains("already running")
+    );
+    let out = command(home.path()).output().await?;
+    assert!(out.status.success() && String::from_utf8(out.stdout)?.contains("No agents"));
+    stop(host).await?;
+    assert!(!home.path().join(".meissa/default.sock").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn two_terminals_disconnect_independently() -> Result<()> {
+    let server = ClaudeServer::start().await?;
+    let home = server.path();
+    let host = start(home).await?;
+    setup(&server).await?;
+    let mut a = command(home).spawn()?;
+    let mut b = command(home).arg("--tui").spawn()?;
+    a.stdin.as_mut().unwrap().write_all(b"/new one\n").await?;
+    until(&mut a, "Dialog ").await?;
+    let id = until(&mut a, "\n").await?;
+    b.stdin
+        .as_mut()
+        .unwrap()
+        .write_all(format!("/use {id}").as_bytes())
+        .await?;
+    until(&mut b, &format!("Dialog {id}")).await?;
+    a.stdin.as_mut().unwrap().write_all(b"survive\n").await?;
+    until(&mut a, "пр").await?;
+    until(&mut b, "пр").await?;
+    a.stdin.take().unwrap().write_all(b"/quit\n").await?;
+    assert!(timeout(WAIT, a.wait()).await??.success());
+    server.release();
+    until(&mut b, "ивет\n").await?;
+    drop(b.stdin.take());
+    assert!(timeout(WAIT, b.wait()).await??.success());
+    let out = run(home, "--tui", &format!("/use {id}/history\n")).await?;
+    assert_eq!(out.matches("Answer: привет").count(), 1, "{out}");
+    assert_eq!(server.prompts(), ["survive"]);
+    stop(host).await
+}
+
+#[tokio::test]
+async fn json_lines_restart_switch_and_replay() -> Result<()> {
+    let server = ClaudeServer::start().await?;
+    let home = server.path();
+    let host = start(home).await?;
+    setup(&server).await?;
+    let out = run(
+        home,
+        "--oneshot",
+        "{\"id\":\"a\",\"agent\":\"one\",\"text\":\"first\"}\n{}\n",
+    )
+    .await?;
+    let first = lines(&out);
+    let dialog = first[0]["dialog"].as_str().unwrap();
+    assert!(first.iter().all(|e| e["id"] == "a"));
+    assert_eq!(first.last().unwrap()["text"], "привет");
+    stop(host).await?;
+    let host = start(home).await?;
+    let input = format!(
+        "{}\n{}\n{}\n",
+        json!({"id":"bad","agent":"one","text":"never","history":[{"user":"one","assistant":"two"}]}),
+        json!({"id":"b","dialog":dialog,"text":"second"}),
+        json!({"id":"c","agent":"one","text":"first"})
+    );
+    let output = lines(&run(home, "--keep-alive", &input).await?);
+    for (id, text) in [("b", "again"), ("c", "привет")] {
+        let answers: Vec<_> = output
+            .iter()
+            .filter(|e| e["type"] == "answer" && e["id"] == id)
+            .collect();
+        assert_eq!(answers.len(), 1, "{output:?}");
+        assert_eq!(answers[0]["text"], text);
+    }
+    assert!(
+        output
+            .iter()
+            .any(|e| e["id"] == "bad" && e["type"] == "error")
+    );
+    assert_eq!(server.prompts().len(), 3);
+    for (agent, text) in [("two", "next"), ("one", "back")] {
+        run(home, "--tui", &format!("/use {dialog}\n/switch {agent}\n")).await?;
+        let out = run(
+            home,
+            "--oneshot",
+            &json!({"dialog":dialog,"text":text}).to_string(),
+        )
+        .await?;
+        assert_eq!(lines(&out).last().unwrap()["text"], "привет");
+    }
+    let requests = server.prompts();
+    assert_eq!(requests.len(), 7);
+    assert!(requests[3].starts_with("Summarize"));
+    assert!(
+        requests[4].contains("Be brief")
+            && requests[4].contains("привет")
+            && !requests[4].contains("second")
+    );
+    assert!(requests[6].contains("back") && !requests[6].contains("Be brief"));
+    let history = run(home, "--tui", &format!("/use {dialog}\n/history\n")).await?;
+    assert_eq!(history.matches("Answer:").count(), 4, "{history}");
+    assert_eq!(requests, server.prompts());
+    stop(host).await?;
+    let db = rusqlite::Connection::open(home.join(".meissa/machine.db"))?;
+    let distinct:i64=db.query_row("SELECT count(DISTINCT json_extract(d.payload,'$.native')) FROM driver_checkpoints d JOIN events e ON e.seq=d.seq WHERE e.dialog=?",[dialog],|r|r.get(0))?;
+    assert_eq!(distinct, 3);
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancel_stream_by_id() -> Result<()> {
+    let server = ClaudeServer::start().await?;
+    let home = server.path();
+    let host = start(home).await?;
+    setup(&server).await?;
+    let mut child = command(home).arg("--keep-alive").spawn()?;
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"{\"id\":\"x\",\"agent\":\"one\",\"text\":\"stall\"}\n")
+        .await?;
+    until(&mut child, "\"type\":\"delta\"}\n").await?;
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"{\"id\":\"x\",\"cancel\":true}\n")
+        .await?;
+    let out = timeout(WAIT, child.wait_with_output()).await??;
+    let records = lines(&String::from_utf8(out.stdout)?);
+    assert_eq!(records.last().unwrap()["type"], "cancelled", "{records:?}");
+    stop(host).await
+}
+
+#[tokio::test]
+async fn recover_after_process_death_without_resending() -> Result<()> {
+    let server = ClaudeServer::start().await?;
+    let home = server.path();
+    let mut host = start(home).await?;
+    setup(&server).await?;
+    let mut client = command(home).arg("--tui").spawn()?;
+    client
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"/new one\nsurvive\n")
+        .await?;
+    let output = until(&mut client, "пр").await?;
+    let dialog = receipt(&output);
+    host.kill().await?;
+    assert!(!timeout(WAIT, client.wait()).await??.success());
+    server.release();
+    let host = start(home).await?;
+    timeout(WAIT, async {
+        loop {
+            let out = run(home, "--tui", &format!("/use {dialog}\n/retry\n/history\n")).await?;
+            if out.contains("Answer: привет") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    let out = run(home, "--tui", &format!("/use {dialog}\n/history\n")).await?;
+    assert_eq!(out.matches("Answer: привет").count(), 1);
+    assert_eq!(server.prompts(), ["survive"]);
+    stop(host).await
+}
+
+#[tokio::test]
+async fn malformed_requests_are_isolated_and_keep_their_ids() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let host = start(home.path()).await?;
+    let mut once = command(home.path()).arg("--oneshot").spawn()?;
+    once.stdin
+        .take()
+        .unwrap()
+        .write_all(b"{\"id\":\"x\",\"unknown\":true}\n")
+        .await?;
+    let out = timeout(WAIT, once.wait_with_output()).await??;
+    assert!(!out.status.success());
+    let record: Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(record["id"], "x");
+    assert_eq!(record["type"], "error");
+    let input = format!(
+        "bad json\n{}\n",
+        json!({"id":"second","agent":"missing","text":"hello"})
+    );
+    let records = lines(&run(home.path(), "--keep-alive", &input).await?);
+    assert_eq!(records.len(), 2);
+    assert!(records.iter().all(|record| record["type"] == "error"));
+    assert_eq!(records[1]["id"], "second");
+    assert_eq!(records[1]["error"], "Unknown agent");
+    stop(host).await
+}

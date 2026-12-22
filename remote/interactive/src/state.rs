@@ -1,16 +1,9 @@
-use super::Directory;
+use super::Reply;
 use dialog_events::{DialogEvent as Event, DialogId, Envelope, EventId};
 use std::collections::{HashMap, VecDeque};
 
 pub enum Change {
-    Selected(DialogId),
-    ProviderAdded(String),
-    AgentAdded(String),
-    Directory(Directory),
-    History(Vec<Event>),
-    Queued(i64),
-    SwitchQueued,
-    Submitted,
+    Reply(Reply),
     Event(Envelope),
     Answer {
         dialog: DialogId,
@@ -39,6 +32,9 @@ impl State {
     /// A successful selection changes only this Remote. A late delta must never
     /// reopen an answer or attach itself to the next turn in the same dialog.
     pub fn reduce(&mut self, change: Change) -> Option<Change> {
+        if let Change::Reply(Reply::History(items)) = change {
+            return Some(Change::Reply(Reply::History(history(items))));
+        }
         if let Change::Event(Envelope {
             dialog,
             event: Event::Answer { text },
@@ -57,8 +53,8 @@ impl State {
             });
         }
         match &change {
-            Change::Selected(id) => self.selected = Some(*id),
-            Change::Submitted => return None,
+            Change::Reply(Reply::Selected(id)) => self.selected = Some(*id),
+            Change::Reply(Reply::Submitted) => return None,
             Change::Event(envelope) => {
                 let id = envelope.dialog;
                 match &envelope.event {
@@ -165,11 +161,11 @@ mod tests {
         assert!(state.decide(Intent::Cancel).is_err());
         let first = Uuid::new_v4();
         let second = Uuid::new_v4();
-        state.reduce(Change::Selected(first));
+        state.reduce(Change::Reply(Reply::Selected(first)));
         let effect = state
             .decide(Intent::SwitchAgent("reviewer".into()))
             .unwrap();
-        state.reduce(Change::Selected(second));
+        state.reduce(Change::Reply(Reply::Selected(second)));
         assert!(matches!(effect,Effect::SwitchAgent(id, name) if id==first && name=="reviewer"));
         state.reduce(Change::Error("Unknown dialog".into()));
         assert!(matches!(state.decide(Intent::Cancel).unwrap(),Effect::Cancel(id) if id==second));

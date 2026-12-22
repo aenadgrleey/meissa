@@ -1,4 +1,4 @@
 [workspace]
-members = ["contracts/events", "contracts/event-derive", "machine/dialog-segment", "machine/openai", "machine/openai-auth", "machine/claude", "machine/provider-tests", "machine/orchestrator", "remote/interactive"]
+members = ["cli", "core", "contracts/events", "contracts/event-derive", "machine/dialog-segment", "machine/openai", "machine/openai-auth", "machine/claude", "machine/provider-tests", "machine/orchestrator", "remote/interactive"]
 exclude = ["experiments"]
 resolver = "3"

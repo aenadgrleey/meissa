@@ -1,7 +1,7 @@
 //! Temporary line-oriented view. Only this adapter knows about slash commands and stdout.
 use anyhow::{Context, Result, bail};
 use dialog_orchestrator::{Event, ProviderError, pauses_provider};
-use meissa_interactive::{Change, Directory, Intent, Registration, State, View};
+use meissa_interactive::{Change, Directory, Intent, Registration, Reply, State, View};
 use std::{
     io::{self, BufRead, Write},
     path::PathBuf,
@@ -21,7 +21,7 @@ pub const HELP: &str = "Commands
 /retry                        retry a dialog or reconcile uncertain delivery
 /resume PROVIDER              resume all queues paused on this provider
 /history                      show selected dialog
-/quit                         drain work and exit
+/quit                         disconnect this terminal
 Plain text queues a message. Live requests consume provider usage.";
 
 fn safe(text: &str) -> String {
@@ -43,7 +43,7 @@ impl PlainTerminal<io::Stdout> {
                 "No agents. Try /provider personal claude then /agent assistant personal then /new assistant"
             );
         }
-        println!("Meissa lab. /help for commands.");
+        println!("Meissa. /help for commands.");
         let (tx, lines) = mpsc::channel(64);
         std::thread::spawn(move || {
             for line in io::stdin().lock().lines() {
@@ -247,15 +247,18 @@ impl<W: Write> View for PlainTerminal<W> {
         }
         self.newline()?;
         match change {
-            Change::Selected(id) => writeln!(self.out, "Dialog {id}")?,
-            Change::ProviderAdded(name) => writeln!(self.out, "Provider {name} added")?,
-            Change::AgentAdded(name) => writeln!(self.out, "Agent {name} added")?,
-            Change::Directory(list) => self.directory(list)?,
-            Change::History(items) => self.history(items)?,
-            Change::Queued(n) => writeln!(self.out, "Queued {n}")?,
-            Change::SwitchQueued => writeln!(self.out, "Switch queued")?,
+            Change::Reply(reply) => match reply {
+                Reply::Selected(id) => writeln!(self.out, "Dialog {id}")?,
+                Reply::ProviderAdded(name) => writeln!(self.out, "Provider {name} added")?,
+                Reply::AgentAdded(name) => writeln!(self.out, "Agent {name} added")?,
+                Reply::Directory(list) => self.directory(list)?,
+                Reply::History(items) => self.history(items)?,
+                Reply::Queued(id) => writeln!(self.out, "Queued {id}")?,
+                Reply::SwitchQueued => writeln!(self.out, "Switch queued")?,
+                Reply::Submitted => {}
+            },
             Change::Error(err) => eprintln!("{}", safe(&err)),
-            Change::Submitted | Change::Event(_) | Change::Answer { .. } => {}
+            Change::Event(_) | Change::Answer { .. } => {}
         }
         Ok(())
     }
@@ -285,122 +288,6 @@ impl<W: Write> View for PlainTerminal<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::LocalClient;
-    use dialog_orchestrator::{DialogOrchestrator, DialogStore};
-    use meissa_interactive::InteractiveApp;
-    use provider_tests::ClaudeServer;
-    use std::time::Duration;
-    use tokio::time::timeout;
-    use tokio_util::sync::CancellationToken;
-
-    struct Capture(mpsc::UnboundedSender<Vec<u8>>);
-
-    impl Write for Capture {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.0
-                .send(buf.to_vec())
-                .map_err(|_| io::ErrorKind::BrokenPipe)?;
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    struct Window {
-        input: mpsc::Sender<io::Result<String>>,
-        output: mpsc::UnboundedReceiver<Vec<u8>>,
-        transcript: Vec<u8>,
-    }
-
-    impl Window {
-        fn connect(
-            store: &DialogStore,
-        ) -> (Self, InteractiveApp<LocalClient, PlainTerminal<Capture>>) {
-            let (input, lines) = mpsc::channel(16);
-            let (tx, output) = mpsc::unbounded_channel();
-            let terminal = PlainTerminal::new(lines, Capture(tx));
-            (
-                Self {
-                    input,
-                    output,
-                    transcript: vec![],
-                },
-                InteractiveApp::new(LocalClient::new(store.clone()), terminal),
-            )
-        }
-        async fn send(&self, text: &str) -> Result<()> {
-            self.input.send(Ok(text.into())).await?;
-            Ok(())
-        }
-        async fn until(&mut self, text: &str) -> Result<()> {
-            while !self.transcript.ends_with(text.as_bytes()) {
-                self.transcript
-                    .extend(self.output.recv().await.context("Terminal closed")?);
-            }
-            Ok(())
-        }
-    }
-
-    #[tokio::test]
-    async fn two_terminals_share_work_but_disconnect_independently() -> Result<()> {
-        let server = ClaudeServer::start().await?;
-        let store = DialogStore::open(&server.path().join("lab.db"))?;
-        let (mut a, mut first) = Window::connect(&store);
-        let (mut b, mut second) = Window::connect(&store);
-        first.dispatch(parse(&format!(
-            "/provider local claude {} {}/profile",
-            PathBuf::from(server.launcher()).display(),
-            server.path().display()
-        ))?)?;
-        first.dispatch(parse("/agent writer local")?)?;
-        first.dispatch(parse("/new writer")?)?;
-        let dialog = first.state().selected.unwrap();
-        assert_eq!(second.state().selected, None);
-        second.dispatch(parse(&format!("/use {dialog}"))?)?;
-
-        let stop = CancellationToken::new();
-        let host = tokio::spawn(DialogOrchestrator::new(store.clone()).run(stop.clone()));
-        let first_task = tokio::spawn(async move { first.run().await });
-        let second_task = tokio::spawn(async move { second.run().await });
-        timeout(Duration::from_secs(20), async {
-            a.send("survive").await?;
-            a.until("пр").await?;
-            b.until("пр").await?;
-            a.send("/quit").await?;
-            first_task.await??;
-            assert!(!host.is_finished());
-            server.release();
-            b.until("привет\n").await?;
-            b.send("/quit").await?;
-            second_task.await??;
-            assert_eq!(
-                String::from_utf8(b.transcript)?.matches("привет").count(),
-                1
-            );
-            stop.cancel();
-            host.await??;
-            Ok::<_, anyhow::Error>(())
-        })
-        .await??;
-        let (mut c, mut fresh) = Window::connect(&store);
-        c.send(&format!("/use {dialog}")).await?;
-        c.send("/history").await?;
-        c.send("/quit").await?;
-        fresh.run().await?;
-        c.until("Answer: привет\n").await?;
-        assert_eq!(server.prompts(), ["survive"]);
-        assert_eq!(
-            store
-                .since(0)?
-                .iter()
-                .filter(|r| matches!(r.envelope.event, Event::Answer { .. }))
-                .count(),
-            1
-        );
-        Ok(())
-    }
-
     #[test]
     fn notices_never_interrupt_a_streamed_line() -> Result<()> {
         let mut view = PlainTerminal::new(mpsc::channel(1).1, Vec::new());
@@ -412,7 +299,7 @@ mod tests {
                 text: "пр".into()
             },
         )?;
-        view.render(&state, Change::Queued(7))?;
+        view.render(&state, Change::Reply(Reply::Queued(id)))?;
         view.render(
             &state,
             Change::Answer {
@@ -423,7 +310,7 @@ mod tests {
         )?;
         assert_eq!(
             String::from_utf8(view.out)?,
-            "[00000000] пр\nQueued 7\n[00000000] ивет\n"
+            "[00000000] пр\nQueued 00000000-0000-0000-0000-000000000005\n[00000000] ивет\n"
         );
         Ok(())
     }

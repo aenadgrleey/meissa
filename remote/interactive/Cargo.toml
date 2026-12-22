@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+meissa-core = { path = "../../core" }
 anyhow = "1"
 dialog-events = { path = "../../contracts/events" }
 tokio = { version = "1", features = ["macros", "rt"] }

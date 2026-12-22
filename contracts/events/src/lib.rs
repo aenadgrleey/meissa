@@ -279,20 +279,35 @@ pub struct Record {
     pub envelope: Envelope,
 }
 
+/// Only this redacted envelope crosses a client boundary.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Publication<T = DialogEvent> {
+    pub id: EventId,
+    pub dialog: DialogId,
+    pub owner_machine: MachineId,
+    pub recipient: Recipient,
+    pub created_at: Timestamp,
+    pub caused_by: Option<EventId>,
+    pub event: T,
+}
+
+impl From<Publication> for Envelope {
+    fn from(p: Publication) -> Self {
+        Self {
+            id: p.id,
+            dialog: p.dialog,
+            owner_machine: p.owner_machine,
+            recipients: Recipients::Only(vec![p.recipient]),
+            created_at: p.created_at,
+            caused_by: p.caused_by,
+            event: p.event,
+        }
+    }
+}
+
 impl Envelope {
     /// The caller must authenticate and authorize the peer independently.
-    /// Only the current recipient appears on the wire.
-    pub fn for_publication(&self, to: Recipient) -> Option<impl Serialize + '_> {
-        #[derive(Serialize)]
-        struct Wire<'a> {
-            id: EventId,
-            dialog: DialogId,
-            owner_machine: MachineId,
-            recipient: Recipient,
-            created_at: Timestamp,
-            caused_by: Option<EventId>,
-            event: &'a DialogEvent,
-        }
+    pub fn for_publication(&self, to: Recipient) -> Option<Publication<&DialogEvent>> {
         if self.event.scope() == [Scope::OwnerMachine]
             || !to.valid()
             || !self.recipients.valid_for(self.owner_machine, &self.event)
@@ -302,7 +317,7 @@ impl Envelope {
         {
             return None;
         }
-        Some(Wire {
+        Some(Publication {
             id: self.id,
             dialog: self.dialog,
             owner_machine: self.owner_machine,

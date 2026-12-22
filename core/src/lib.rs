@@ -1,0 +1,76 @@
+//! Local operations shared by terminal and programmatic clients.
+use dialog_events::{DialogEvent, DialogId, ProviderErrorKind, Segment};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use uuid::Uuid;
+mod socket;
+pub use socket::{Connection, Frame, MeissaClient};
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Turn {
+    pub user: String,
+    pub assistant: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub enum Registration {
+    Claude {
+        name: String,
+        binary: PathBuf,
+        home: PathBuf,
+    },
+    OpenAi {
+        name: String,
+        account: Option<String>,
+    },
+    Agent {
+        name: String,
+        provider: String,
+        instructions: String,
+    },
+}
+
+/// Each dialog action has a fixed target before any I/O starts.
+#[derive(Debug, Serialize, Deserialize)]
+pub enum Request {
+    Register(Registration),
+    List,
+    NewDialog(String),
+    WithHistory(String, Vec<Turn>),
+    SelectDialog(DialogId),
+    History(DialogId),
+    Send(DialogId, String),
+    SwitchAgent(DialogId, String),
+    Cancel(DialogId),
+    CancelAnswer(DialogId, Uuid),
+    Retry(DialogId),
+    ResumeProvider(String),
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ProviderInfo {
+    pub name: String,
+    pub openai: bool,
+    pub account: Option<String>,
+    pub paused: Option<(ProviderErrorKind, Option<i64>)>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Directory {
+    pub providers: Vec<ProviderInfo>,
+    pub agents: Vec<(String, String)>,
+    pub dialogs: Vec<(DialogId, Segment)>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub enum Reply {
+    Selected(DialogId),
+    ProviderAdded(String),
+    AgentAdded(String),
+    Directory(Directory),
+    History(Vec<DialogEvent>),
+    Queued(Uuid),
+    SwitchQueued,
+    Submitted,
+}
