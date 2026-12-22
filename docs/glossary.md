@@ -15,6 +15,12 @@ One word per thing. If a doc, a chat or the code needs a new word, add it here f
 - **DialogOrchestrator**: the Machine component that observes the local event log, builds dialog projections, owns each dialog's queue and manages active segments.
 - **DialogStore**: the local interface for appending, reading and observing dialog events.
 
+## Event delivery
+
+- **Owner Machine** is the Machine responsible for the dialog or the source of a Machine-wide notification. Only the owner executes dialog commands.
+- **Scope** lists the allowed recipient groups for an event type. `owner_machine`, `other_machines` and `remotes` can be combined. An individual envelope can narrow delivery to specific recipients. Scope never grants access on its own.
+- **Retention** distinguishes `durable` records in the journal from `ephemeral` updates delivered to current subscribers only. A durable projection can be rebuilt without ephemeral updates.
+
 ## Voice and views
 
 Terms used by the [voice proposal](voice.md).

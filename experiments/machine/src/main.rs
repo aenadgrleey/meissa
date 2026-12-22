@@ -1,19 +1,13 @@
-mod driver;
-mod orchestrator;
-mod policy;
-mod projection;
-mod registry;
-mod store;
-
 use anyhow::{Context, Result, bail, ensure};
-use orchestrator::DialogOrchestrator;
-use registry::{AgentRegistry, ProviderConfig, ProviderRegistry};
+use dialog_orchestrator::{
+    AgentRegistry, DialogOrchestrator, DialogStore, Event, Pauses, ProviderConfig, ProviderError,
+    ProviderRegistry, Segment, pauses_provider,
+};
 use std::{
     collections::HashMap,
     io::{self, BufRead, Write},
     path::PathBuf,
 };
-use store::{DialogStore, Event, Segment};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -82,12 +76,12 @@ impl Cli {
                 println!("Agent {name} added");
             }
             ["/list"] => {
-                let mut pauses = policy::Pauses::default();
+                let mut pauses = Pauses::default();
                 for record in self.store.since(0)? {
-                    pauses.apply(&record.event);
+                    pauses.apply(&record.envelope.event);
                 }
                 for p in self.providers.list()? {
-                    match pauses.0.get(&p) {
+                    match pauses.get(&p) {
                         Some((error, until)) => println!(
                             "Provider {p} paused: {error:?}, resume at {until:?} or /resume {p}"
                         ),
@@ -107,8 +101,11 @@ impl Cli {
                     println!("Agent {a} ({p})")
                 }
                 for record in self.store.since(0)? {
-                    if let Event::Created(s) = record.event {
-                        println!("Dialog {} (started with {})", record.dialog, s.agent)
+                    if let Event::Created(s) = record.envelope.event {
+                        println!(
+                            "Dialog {} (started with {})",
+                            record.envelope.dialog, s.agent
+                        )
                     }
                 }
             }
@@ -132,7 +129,7 @@ impl Cli {
             ["/use", id] => {
                 let id = id.parse()?;
                 ensure!(
-                    self.store.since(0)?.iter().any(|r| r.dialog == id),
+                    self.store.since(0)?.iter().any(|r| r.envelope.dialog == id),
                     "Unknown dialog"
                 );
                 self.current = Some(id);
@@ -140,13 +137,21 @@ impl Cli {
             }
             ["/history"] => {
                 let id = self.selected()?;
-                for record in self.store.since(0)?.into_iter().filter(|r| r.dialog == id) {
-                    match record.event {
+                for record in self
+                    .store
+                    .since(0)?
+                    .into_iter()
+                    .filter(|r| r.envelope.dialog == id)
+                {
+                    match record.envelope.event {
                         Event::Created(s) | Event::Switch(s) => {
                             println!("Agent {} (segment {})", s.agent, s.id)
                         }
                         Event::Message(_, t) => println!("You: {}", safe(&t)),
                         Event::Answer { text, .. } => println!("Answer: {}", safe(&text)),
+                        Event::CommandRejected { reason } => println!("Rejected {reason:?}"),
+                        Event::CommandFailed { reason } => println!("Failed {reason:?}"),
+                        Event::DeliveryUncertain { .. } => println!("Delivery uncertain"),
                         Event::Failed(e) | Event::Uncertain(e) => println!("Error: {}", safe(&e)),
                         Event::ProviderFailed {
                             provider, error, ..
@@ -200,19 +205,15 @@ async fn main() -> Result<()> {
     println!("Meissa lab. /help for commands.");
     let mut changes = store.subscribe();
     let mut seen = *changes.borrow_and_update();
-    let mut deltas = store.deltas.subscribe();
+    let mut live = store.live();
     let mut streamed = HashMap::<Uuid, String>::new();
     let mut cli = Cli {
         store: store.clone(),
-        agents: agents.clone(),
-        providers: providers.clone(),
-        current: None,
-    };
-    let orchestrator = DialogOrchestrator {
-        store: store.clone(),
         agents,
         providers,
+        current: None,
     };
+    let orchestrator = DialogOrchestrator::new(store.clone());
     let shutdown = CancellationToken::new();
     let mut task = tokio::spawn(orchestrator.run(shutdown.clone()));
     let (tx, mut input) = tokio::sync::mpsc::channel(64);
@@ -225,10 +226,11 @@ async fn main() -> Result<()> {
     });
     let mut finished = false;
     let mut printing = None;
-    let mut completed = HashMap::<Uuid, i64>::new();
+    let mut answering = HashMap::<Uuid, Uuid>::new();
     loop {
         for r in store.since(seen)? {
             seen = r.seq;
+            let r = r.envelope;
             let id = r.dialog;
             let short = &id.to_string()[..8];
             if matches!(
@@ -238,11 +240,14 @@ async fn main() -> Result<()> {
                     | Event::Failed(_)
                     | Event::ProviderFailed { .. }
             ) {
-                completed.insert(id, seen);
+                answering.remove(&id);
             }
             match r.event {
+                Event::AnswerStarted { .. } => {
+                    answering.insert(id, r.id);
+                }
                 Event::SummaryStarted { .. } => println!("[{short}] Summarizing"),
-                Event::Summary { .. } | Event::Switched => println!("[{short}] Switched"),
+                Event::SummaryFinished { .. } | Event::Switched => println!("[{short}] Switched"),
                 Event::Answer { text, .. } => {
                     let shown = streamed.remove(&id).unwrap_or_default();
                     let tail = text.strip_prefix(&shown).unwrap_or(&text);
@@ -252,6 +257,12 @@ async fn main() -> Result<()> {
                         println!("[{short}] {}", safe(tail));
                     }
                     printing = None;
+                }
+                Event::CommandRejected { reason } => println!("[{short}] Rejected {reason:?}"),
+                Event::CommandFailed { reason } => println!("[{short}] Failed {reason:?}"),
+                Event::DeliveryUncertain { .. } => {
+                    streamed.remove(&id);
+                    println!("[{short}] Delivery uncertain. /retry checks history only");
                 }
                 Event::Failed(e) | Event::Uncertain(e) => {
                     streamed.remove(&id);
@@ -264,9 +275,9 @@ async fn main() -> Result<()> {
                 } => {
                     streamed.remove(&id);
                     printing = None;
-                    let action = if policy::shared(&error) {
+                    let action = if pauses_provider(&error) {
                         format!("Provider paused. /resume {provider} resumes all its queues")
-                    } else if matches!(error, dialog_segment::ProviderError::DeliveryUnknown) {
+                    } else if matches!(error, ProviderError::DeliveryUnknown) {
                         "Delivery uncertain. /retry checks history only".into()
                     } else {
                         "Dialog paused. /retry retries pending messages".into()
@@ -290,12 +301,18 @@ async fn main() -> Result<()> {
         tokio::select! {
             result=&mut task=>{result??;finished=true;}
             result=changes.changed()=>result?,
-            delta=deltas.recv()=>if let Ok((id,dispatch,d))=delta{
-                if completed.get(&id).is_some_and(|s|*s>dispatch){continue;}
-                // Ignore late chunks after the final answer has been printed.
-                if printing!=Some(id){print!("\n[{}] ",&id.to_string()[..8]);printing=Some(id);}
-                print!("{}",safe(&d));io::stdout().flush()?;
-                streamed.entry(id).or_default().push_str(&d);
+            update = live.recv() => if let Ok(update) = update {
+                let id = update.dialog;
+                let Event::AnswerDelta {text} = update.event else {continue};
+                // Never print a late fragment after its generation has finished.
+                if !answering.get(&id).is_some_and(|start| Some(*start) == update.caused_by) {continue}
+                if printing != Some(id) {
+                    print!("\n[{}] ", &id.to_string()[..8]);
+                    printing = Some(id);
+                }
+                print!("{}",safe(&text));
+                io::stdout().flush()?;
+                streamed.entry(id).or_default().push_str(&text);
             },
             line=input.recv(),if !shutdown.is_cancelled()=>match line.transpose()?{
                 Some(line)=>match cli.command(&line){
@@ -308,9 +325,3 @@ async fn main() -> Result<()> {
     }
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "../../../machine/provider-tests/tests/support/openai.rs"]
-mod openai;
-#[cfg(test)]
-mod tests;

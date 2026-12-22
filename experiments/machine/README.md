@@ -1,6 +1,6 @@
 # Local Machine experiment
 
-A standalone Rust CLI exercises the Machine design against the existing text-only adapters. There is no server, sync, plugin loader, shell tool or background daemon. The experiment is outside the production workspace.
+This CLI runs the [Machine dialog orchestrator](../../machine/orchestrator/README.md) with the text-only adapters. There is no server, sync, plugin loader, shell tool or background daemon. The CLI stays outside the production workspace.
 
 ## Run from the repository root
 
@@ -27,26 +27,26 @@ Reopen the same database in the same working directory. Use `/list`, `/use DIALO
 
 ## Failure handling
 
-The [orchestrator](src/orchestrator.rs) projects provider pauses from durable events. [Policy](src/policy.rs) distinguishes provider-wide failures from dialog-specific failures. Queued messages stay in order during a pause. A pause applies to one registered provider name. Aliases for the same account are not linked. Already active requests can finish. There is no implicit switch to another account.
+The [orchestrator](../../machine/orchestrator/src/orchestrator.rs) projects provider pauses from durable events. [Policy](../../machine/orchestrator/src/policy.rs) distinguishes provider-wide failures from dialog-specific failures. Queued messages stay in order during a pause. A pause applies to one registered provider name. Aliases for the same account are not linked. Already active requests can finish. There is no implicit switch to another account.
 
 - A sign-in failure, exhausted quota, throttling or an unavailable provider pauses new sends across its dialogs. A future reset timestamp or positive retry delay schedules resumption. Otherwise `/resume NAME` explicitly releases all queues on that instance. A plain HTTP 429 carries no reset information here.
 - Context overflow and unclassified errors block that dialog until `/retry`. A queued switch stays behind earlier messages. Manual intervention may be necessary if the current agent cannot summarize.
-- Uncertain delivery retains the dispatch checkpoint. Restart and `/retry` only reconcile it. The experiment can recover Claude text transcripts but cannot prove delivery after a lost OpenAI response.
+- Uncertain delivery retains the dispatch checkpoint. Restart and `/retry` only reconcile it. The orchestrator can recover Claude text transcripts but cannot prove delivery after a lost OpenAI response.
 - OpenAI WebSocket and Claude Code emit [typed failures](../../machine/dialog-segment/src/error.rs) on the segment stream. Queue policy consumes the event directly. The original [fixture suite](../provider-failures/README.md) is independent of this CLI.
 
 ## What the experiment established
 
 The CLI and orchestrator share a local event log. Commands are durable before dispatch. A watch notification only wakes readers, which catch up by sequence. Deltas are transient. A single orchestrator rebuilds projections and runs at most one task per dialog. A task owns a segment only for the current batch. A switch splits the queue. Segment IDs survive unloading, and each switch allocates a new one.
 
-`AnswerStarted` fixes the ordered message IDs. `SummaryStarted` records the last covered sequence. Each start and its private driver checkpoint commit together before the network call. The result and driver cursor also commit together. Older databases can still replay `Dispatched` events. An interrupted send requires reconciliation because SQLite cannot tell whether the provider received it.
+`AnswerStarted` fixes the ordered message IDs. `SummaryStarted` records the UUID of the last covered answer. The private summary text commits alongside `SummaryFinished`. Each start and its private driver checkpoint commit together before the network call. The result and driver cursor also commit together. Older databases can still replay `Dispatched` events. An interrupted send requires reconciliation because SQLite cannot tell whether the provider received it.
 
-The [registry](src/registry.rs) reuses a provider instance by its registered name. The OpenAI provider owns all socket selection, expiration and continuation checks. The [original spike](../socket-pool/README.md) explores failure cases separately.
+The [registry](../../machine/orchestrator/src/registry.rs) reuses a provider instance by its registered name. The OpenAI provider owns all socket selection, expiration and continuation checks. The [original spike](../socket-pool/README.md) explores failure cases separately.
 
-The [offline tests](tests/lab.rs) use the installed Claude Code with a loopback Messages endpoint and a temporary profile. They verify restart, summary routing, A → B → A with three distinct native IDs, and recovery after killing Machine while Claude finishes. The [orchestrator tests](src/tests.rs) use a local Responses endpoint to check isolation, cancellation, batching and the contents of a rebuilt prompt. They do not assess model recall or summary quality.
+The [offline tests](tests/lab.rs) use the installed Claude Code with a loopback Messages endpoint and a temporary profile. They verify restart, summary routing, A → B → A with three distinct native IDs, and recovery after killing Machine while Claude finishes. The [orchestrator tests](../../machine/orchestrator/src/tests.rs) use a local Responses endpoint to check isolation, cancellation, batching and the contents of a rebuilt prompt. They do not assess model recall or summary quality.
 
 Run `cargo test --manifest-path experiments/machine/Cargo.toml --offline --locked` with cached dependencies and Claude Code on PATH. No real credentials are required.
 
-## What needs to change before promotion
+## Current limits
 
 1. Cold recovery still lacks native output items. An interrupted OpenAI submission stays unresolved. The Claude provider locates the transcript and validates the cursor. Its snapshot may still be incomplete, in which case retry reconciliation after the writer finishes.
 2. Separate account selection from executable lookup. Add an explicit account, model and instruction contract and expose unavailability. Both registries currently use immutable names and insert-only records. No credentials belong in either table.

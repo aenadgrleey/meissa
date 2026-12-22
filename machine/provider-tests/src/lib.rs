@@ -1,4 +1,5 @@
-//! A loopback Anthropic Messages endpoint for the installed Claude Code.
+//! Loopback Anthropic Messages and OpenAI Responses fixtures.
+pub mod openai;
 use anyhow::{Context, Result, ensure};
 use axum::{
     Json, Router,

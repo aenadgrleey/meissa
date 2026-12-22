@@ -1,8 +1,8 @@
 # Machine: first local agent
 
-Design snapshot, 2026-12-21. The [transport experiment](../experiments/agent-session/README.md) exercises the segment interface. The [Machine library](../machine/README.md) implements text-only OpenAI and Claude segments with in-memory replay. SQLite, the agent loop and tools below are planned. The first milestone is a terminal conversation that survives a restart. One agent has one tool, `exec`. The [direct probe](../experiments/openai-direct/README.md) tested sign-in and a synthetic tool result. It never ran a command or recovered a dialog.
+Design snapshot, 2026-12-21. The [transport experiment](../experiments/agent-session/README.md) exercises the segment interface. The [Machine library](../machine/README.md) implements text-only OpenAI and Claude segments and persists dialog events in SQLite. The [experimental CLI](../experiments/machine/README.md) can resume a conversation after a restart. The agent loop and its first tool, `exec`, are planned. The [direct probe](../experiments/openai-direct/README.md) tested sign-in and a synthetic tool result. It never ran a command or recovered a dialog.
 
-Nash chose a provider-independent model, a single entry point for shell execution and one batch for all pending messages. The SQLite mapping, adapter choice and approval flow below are proposals.
+Nash chose a provider-independent model, a single entry point for shell execution and one batch for all pending messages. The approval flow and tool execution model below are proposals.
 
 ## C4 levels 1 and 2: context and containers
 
@@ -64,7 +64,7 @@ Once recovery, any required summary and the previous generation are complete, im
 
 An agent switch separates batches. Never send messages from opposite sides of a switch together.
 
-The [local Machine experiment](../experiments/machine/README.md) commits `AnswerStarted { segment, messages }` or `SummaryStarted { segment, covers_up_to }` and a private driver checkpoint in one SQLite transaction. The network send happens after commit. A crash between these steps can leave even an unsent request awaiting reconciliation. The completion transaction pairs `Answer` or `Summary` with the resulting driver cursor. Only the driver reads checkpoint contents.
+The [dialog orchestrator](../machine/orchestrator/README.md) commits `AnswerStarted { segment, messages }` or `SummaryStarted { segment, covers_up_to }` and a private driver checkpoint in one SQLite transaction. The network send happens after commit. A crash between these steps can leave even an unsent request awaiting reconciliation. The completion transaction pairs `Answer` or `SummaryFinished` with the resulting driver cursor. Summary text goes into a private table in that transaction. Both summary events use the UUID of the last covered answer. Only the driver reads checkpoint contents.
 
 ### Provider extensibility
 
@@ -76,7 +76,7 @@ Register built-in drivers directly for the first milestone. [User-installed plug
 
 ### Opening a segment
 
-The [registry](../experiments/machine/src/registry.rs) resolves each configured instance once and keeps an `Arc<dyn Provider>`. OpenAI WebSocket and Claude Code implement the same [contract](../machine/dialog-segment/src/lib.rs). The orchestrator asks the instance to open a segment for each batch or recovery attempt.
+The [registry](../machine/orchestrator/src/registry.rs) resolves each configured instance once and keeps an `Arc<dyn Provider>`. OpenAI WebSocket and Claude Code implement the same [contract](../machine/dialog-segment/src/lib.rs). The orchestrator asks the instance to open a segment for each batch or recovery attempt.
 
 ```rust
 trait Provider: Send + Sync {
@@ -129,18 +129,17 @@ Proposed persistence:
 - `Runtime` owns the loop. It passes Meissa messages and the sole tool definition to the model client inside the native segment. It waits for complete arguments, emits a tool call, receives its result and continues until a final answer or failure.
 - The internal model client streams Meissa events such as text deltas, complete tool calls, completion and failure. The adapter translates wire types and handles authentication. It has no database handle. Use a scripted provider for tests and try direct OpenAI first. The choice for the full product remains open.
 - `Exec` validates the command. `Terminal` is the sole shell entry point. Require independent review and explicit approval of the exact command and destination before execution. Publish the approval request through the dialog log for the CLI. A denial returns a tool result without starting a process. Local execution only. The wider product requires [phone approval](priorities.md).
-- Agent instructions, provider, model and permissions belong to the Machine. Record the provider and model used for each batch. The experiment stores provider configuration in SQLite. Credential material stays outside the database.
+- Agent instructions, provider, model and permissions belong to the Machine. Record the provider and model used for each batch. Machine stores provider configuration in SQLite. Credential material stays outside the database.
 
-### Proposed local log
+### Local journal and proposed tool events
 
-Each segment event carries its dialog and segment IDs. Use a local sequence for this offline prototype. The synced design uses server order. Keep provider payloads and credentials out of the shared record format.
+The [Rust contract](../contracts/README.md) distinguishes commands, facts and feedback. Each record carries a stable UUID and a local sequence. The static scope and optional recipient list determine who may receive each event. A per-recipient envelope omits the local sequence and other recipient IDs. Durable events enter the journal. Ephemeral updates go to live subscribers only. Tool calls and results below are proposals. Text deltas currently bypass the journal.
 
 ```text
 message
 AnswerStarted { segment, messages }
 tool_call { call_id, name, command }
 tool_result { call_id, status, bounded_output, truncated }
-answer_chunk ...
 Answer { text }
 ```
 

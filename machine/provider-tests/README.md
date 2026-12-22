@@ -14,7 +14,7 @@ Teach a new fixture the prompts in [the contract](tests/providers.rs). The first
 
 ## Protocol boundaries
 
-[OpenAI](tests/support/openai.rs) serves Responses over a WebSocket on a random port at 127.0.0.1. The test feature ties the loopback endpoint to a fixed dummy credential. The fixture checks incremental input, parent rejection, replay of opaque output items, and interrupted writes. A separate [OAuth refresh test](../openai-auth/src/refresh_tests.rs) exercises form submission and token rotation with synthetic values. Neither path reads Keychain.
+[OpenAI](src/openai.rs) serves Responses over a WebSocket on a random port at 127.0.0.1. The test feature ties the loopback endpoint to a fixed dummy credential. The fixture checks incremental input, parent rejection, replay of opaque output items, and interrupted writes. A separate [OAuth refresh test](../openai-auth/src/refresh_tests.rs) exercises form submission and token rotation with synthetic values. Neither path reads Keychain.
 
 [Claude Code](src/lib.rs) runs the installed binary with `--bare`, an isolated home, a temporary config directory and a dummy API key. A launcher sets environment variables and replaces itself with Claude using `exec`. The only simulated component is the Anthropic Messages endpoint at `ANTHROPIC_BASE_URL`. It streams events over HTTP on a random loopback port and checks the conversation history on the second request. Claude owns the actual stream-json protocol, transcript and `--resume` behavior. The suite does not use a signed-in profile or require a router.
 

@@ -1,0 +1,25 @@
+[package]
+name = "dialog-orchestrator"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+dialog-events = { path = "../../contracts/events" }
+anyhow = "1"
+dialog-segment = { path = "../dialog-segment" }
+segment-claude = { path = "../claude" }
+segment-openai = { path = "../openai" }
+rusqlite = { version = "0.39", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[dev-dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+provider-tests = { path = "../provider-tests" }
+segment-openai = { path = "../openai", features = ["local-test-server"] }
+tempfile = "3"
+tokio-tungstenite = "0.27"

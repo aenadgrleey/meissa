@@ -1,5 +1,9 @@
 use super::*;
+use anyhow::Result;
+use provider_tests::openai;
 use tokio::time::{Duration, timeout};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 fn create(store: &DialogStore) -> Result<Uuid> {
     let id = Uuid::new_v4();
@@ -17,11 +21,7 @@ fn send(store: &DialogStore, id: Uuid, text: &str) -> Result<()> {
     Ok(())
 }
 fn setup(store: &DialogStore) -> DialogOrchestrator {
-    DialogOrchestrator {
-        store: store.clone(),
-        agents: AgentRegistry::open(store.clone()),
-        providers: ProviderRegistry::open(store.clone()),
-    }
+    DialogOrchestrator::new(store.clone())
 }
 async fn drain(store: &DialogStore) -> Result<()> {
     let shutdown = CancellationToken::new();
@@ -65,7 +65,7 @@ async fn openai_rebuilds_text_context_across_restarts() -> Result<()> {
         store
             .since(0)?
             .iter()
-            .filter(|r| matches!(r.event, Event::Answer { .. }))
+            .filter(|r| matches!(r.envelope.event, Event::Answer { .. }))
             .count(),
         2
     );
@@ -83,12 +83,14 @@ async fn busy_dialog_batches_three_inputs_and_does_not_block_another() -> Result
     s.agents.add("test", "local", "")?;
     let first = create(&store)?;
     let second = create(&store)?;
-    let mut deltas = store.deltas.subscribe();
+    let mut deltas = store.live();
     let shutdown = CancellationToken::new();
     let task = tokio::spawn(s.run(shutdown.clone()));
     send(&store, first, "stall")?;
     assert_eq!(
-        timeout(Duration::from_secs(5), deltas.recv()).await??.0,
+        timeout(Duration::from_secs(5), deltas.recv())
+            .await??
+            .dialog,
         first
     );
     for text in ["B", "C", "D"] {
@@ -96,7 +98,9 @@ async fn busy_dialog_batches_three_inputs_and_does_not_block_another() -> Result
     }
     send(&store, second, "independent")?;
     assert_eq!(
-        timeout(Duration::from_secs(5), deltas.recv()).await??.0,
+        timeout(Duration::from_secs(5), deltas.recv())
+            .await??
+            .dialog,
         second
     );
     store.append(first, Event::Cancel)?;
@@ -107,16 +111,34 @@ async fn busy_dialog_batches_three_inputs_and_does_not_block_another() -> Result
     assert_eq!(req[2]["input"].as_array().unwrap().len(), 3);
     assert_eq!(req[2]["input"][0]["content"], "B");
     assert_eq!(req[2]["input"][2]["content"], "D");
+    let log = store.since(0)?;
+    let command = log
+        .iter()
+        .find(|r| matches!(r.envelope.event, Event::Cancel))
+        .unwrap();
+    let effects: Vec<_> = log
+        .iter()
+        .filter(|r| r.envelope.caused_by == Some(command.envelope.id))
+        .map(|r| &r.envelope.event)
+        .collect();
+    assert!(matches!(
+        effects.as_slice(),
+        [Event::CommandAccepted, Event::Cancelled]
+    ));
+    let last = log.last().unwrap();
+    let batch = log
+        .iter()
+        .find(|r| Some(r.envelope.id) == last.envelope.caused_by)
+        .unwrap();
+    assert!(matches!(&batch.envelope.event,Event::AnswerStarted{messages,..} if messages.len()==3));
     assert!(
-        store
-            .since(0)?
-            .iter()
-            .any(|r| matches!(r.event, Event::Cancelled))
+        log.iter()
+            .any(|r| Some(r.envelope.id) == batch.envelope.caused_by
+                && matches!(&r.envelope.event,Event::Message(_,text) if text=="B"))
     );
     Ok(())
 }
 
-use dialog_segment::ProviderError;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
 use tokio::net::TcpListener;
@@ -160,14 +182,16 @@ async fn subscription_limit_pauses_only_this_instance_and_survives_restart() -> 
         drain(&store).await?;
         let events = store.since(0)?;
         assert!(matches!(
-            &events.last().unwrap().event,
+            &events.last().unwrap().envelope.event,
             Event::ProviderFailed {
                 error: ProviderError::UsageLimitReached { resets_at: None },
                 retry_at: None,
                 ..
             }
         ));
-        assert!(!serde_json::to_string(&events.last().unwrap().event)?.contains("private"));
+        assert!(
+            !serde_json::to_string(&events.last().unwrap().envelope.event)?.contains("private")
+        );
     }
     let store = DialogStore::open(&path)?;
     let second = create(&store)?;
@@ -188,7 +212,7 @@ async fn subscription_limit_pauses_only_this_instance_and_survives_restart() -> 
         store
             .since(0)?
             .iter()
-            .filter(|r| matches!(r.event, Event::AnswerStarted { .. }))
+            .filter(|r| matches!(r.envelope.event, Event::AnswerStarted { .. }))
             .count(),
         2
     );
@@ -206,7 +230,7 @@ async fn subscription_limit_pauses_only_this_instance_and_survives_restart() -> 
         store
             .since(0)?
             .iter()
-            .filter(|r| matches!(r.event, Event::Answer { .. }))
+            .filter(|r| matches!(r.envelope.event, Event::Answer { .. }))
             .count(),
         3
     );
@@ -226,7 +250,7 @@ async fn unconfirmed_delivery_never_replays_on_retry() -> Result<()> {
     send(&store, id, "truncated")?;
     drain(&store).await?;
     assert!(matches!(
-        store.since(0)?.last().unwrap().event,
+        store.since(0)?.last().unwrap().envelope.event,
         Event::ProviderFailed {
             error: ProviderError::DeliveryUnknown,
             ..
@@ -237,8 +261,8 @@ async fn unconfirmed_delivery_never_replays_on_retry() -> Result<()> {
     drain(&store).await?;
     assert_eq!(server.requests().len(), 1);
     assert!(matches!(
-        store.since(0)?.last().unwrap().event,
-        Event::Uncertain(_)
+        store.since(0)?.last().unwrap().envelope.event,
+        Event::DeliveryUncertain { .. }
     ));
     Ok(())
 }
@@ -339,7 +363,7 @@ async fn websocket_alternates_two_dialogs_then_rebuilds_roles_after_restart() ->
                 if store
                     .since(start)?
                     .iter()
-                    .any(|r| matches!(r.event, Event::Answer { .. }))
+                    .any(|r| matches!(r.envelope.event, Event::Answer { .. }))
                 {
                     break;
                 }
@@ -367,7 +391,17 @@ fn event_and_checkpoint_rollback_together_without_notification() -> Result<()> {
         segment: Uuid::new_v4(),
         messages: vec![Uuid::new_v4()],
     };
-    assert!(store.commit(id, event, Some("opaque".into())).is_err());
+    assert!(
+        store
+            .commit(
+                id,
+                store::Entry {
+                    checkpoint: Some("opaque".into()),
+                    ..event.into()
+                }
+            )
+            .is_err()
+    );
     assert!(store.since(0)?.is_empty());
     assert!(!changes.has_changed()?);
     Ok(())
@@ -383,7 +417,7 @@ async fn older_database_keeps_history_after_upgrade() -> Result<()> {
         .add("local", ProviderConfig::Fixture(server.port))?;
     s.agents.add("test", "local", "")?;
     let id = create(&store)?;
-    let Event::Created(seg) = store.since(0)?.remove(0).event else {
+    let Event::Created(seg) = store.since(0)?.remove(0).envelope.event else {
         unreachable!()
     };
     let first = Uuid::new_v4();
@@ -393,8 +427,12 @@ async fn older_database_keeps_history_after_upgrade() -> Result<()> {
         json!({"Answer":{"text":"old answer","cursor":"old-cursor"}}),
     ] {
         store.db().execute(
-            "INSERT INTO events(dialog,payload) VALUES(?,?)",
-            [id.to_string(), legacy.to_string()],
+            "INSERT INTO events(dialog,payload,event_id,created_at) VALUES(?,?,?,0)",
+            [
+                id.to_string(),
+                legacy.to_string(),
+                Uuid::new_v4().to_string(),
+            ],
         )?;
     }
     send(&store, id, "next")?;
@@ -408,10 +446,10 @@ async fn older_database_keeps_history_after_upgrade() -> Result<()> {
     assert!(
         public
             .iter()
-            .any(|r| matches!(r.event, Event::AnswerStarted { .. }))
+            .any(|r| matches!(r.envelope.event, Event::AnswerStarted { .. }))
     );
     for r in public {
-        let value = serde_json::to_string(&r.event)?;
+        let value = serde_json::to_string(&r.envelope.event)?;
         for key in ["native", "cursor", "first", "summary_for", "inputs"] {
             assert!(!value.contains(key), "{value}");
         }
@@ -445,9 +483,16 @@ fn arrival_during_selection_does_not_expand_the_started_batch() -> Result<()> {
     .enumerate()
     {
         p.apply(Record {
-            dialog,
             seq: seq as i64 + 1,
-            event,
+            envelope: crate::Envelope {
+                id: Uuid::new_v4(),
+                owner_machine: Uuid::new_v4(),
+                recipients: Default::default(),
+                created_at: 0,
+                caused_by: None,
+                dialog,
+                event,
+            },
         })?;
     }
     let pending = p.select_batch().unwrap();
@@ -479,5 +524,261 @@ fn old_provider_registrations_select_the_same_websocket_driver() -> Result<()> {
         };
         assert_eq!(account.as_deref(), expected);
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn another_orchestrator_cannot_take_the_same_queue_while_running() -> Result<()> {
+    let server = openai::Server::start().await;
+    let temp = tempfile::tempdir()?;
+    let store = DialogStore::open(&temp.path().join("db"))?;
+    let s = setup(&store);
+    s.providers
+        .add("local", ProviderConfig::Fixture(server.port))?;
+    s.agents.add("test", "local", "")?;
+    let id = create(&store)?;
+    let mut deltas = store.live();
+    send(&store, id, "stall")?;
+    let stop = CancellationToken::new();
+    let task = tokio::spawn(s.run(stop.clone()));
+    timeout(Duration::from_secs(5), deltas.recv()).await??;
+    let err = drain(&store).await.unwrap_err();
+    assert!(err.to_string().contains("already running"));
+    assert_eq!(server.requests().len(), 1);
+    store.append(id, Event::Cancel)?;
+    stop.cancel();
+    timeout(Duration::from_secs(5), task).await???;
+    // The owner was released. A fresh orchestrator may continue the same dialog.
+    send(&store, id, "next")?;
+    drain(&store).await?;
+    assert_eq!(server.requests().len(), 2);
+    assert!(matches!(
+        store.since(0)?.last().unwrap().envelope.event,
+        Event::Answer { .. }
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn replay_finishes_all_pages_before_scheduling_a_dialog() -> Result<()> {
+    let server = openai::Server::start().await;
+    let temp = tempfile::tempdir()?;
+    let store = DialogStore::open(&temp.path().join("db"))?;
+    let s = setup(&store);
+    s.providers
+        .add("local", ProviderConfig::Fixture(server.port))?;
+    s.agents.add("test", "local", "")?;
+    let id = create(&store)?;
+    // Leave a queued message at the end of the first page. The next page
+    // contains both the selection and the completed answer.
+    for _ in 0..254 {
+        store.append(id, Event::Retry)?;
+    }
+    send(&store, id, "first")?;
+    assert_eq!(store.since(0)?.last().unwrap().seq, 256);
+    drain(&store).await?;
+    let end = store.since(0)?.last().unwrap().seq;
+    assert_eq!(end, 258);
+    drain(&store).await?;
+    assert!(store.since(end)?.is_empty());
+    assert_eq!(server.requests().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn feedback_requires_a_real_command_in_this_dialog() -> Result<()> {
+    use crate::store::Entry;
+    let dir = tempfile::tempdir()?;
+    let store = DialogStore::open(&dir.path().join("db"))?;
+    let s = setup(&store);
+    s.providers
+        .add("local", ProviderConfig::OpenAi { account: None })?;
+    s.agents.add("test", "local", "")?;
+    let id = create(&store)?;
+    let other = create(&store)?;
+    store.append(id, Event::Cancel)?;
+    let command = store.since(0)?.last().unwrap().envelope.id;
+    let feedback = || Entry::from(Event::CommandAccepted);
+    assert!(store.commit(id, feedback()).is_err());
+    assert!(
+        store
+            .commit(id, feedback().caused_by(Uuid::new_v4()))
+            .is_err()
+    );
+    assert!(store.commit(other, feedback().caused_by(command)).is_err());
+    let (_, fact) = store.commit(id, Entry::from(Event::Cancelled).caused_by(command))?;
+    assert!(store.commit(id, feedback().caused_by(fact)).is_err());
+    assert!(store.append(id, Event::CommandAccepted).is_err());
+    assert_eq!(store.since(0)?.len(), 4);
+    Ok(())
+}
+
+#[test]
+fn legacy_summary_moves_to_private_storage_and_ids_survive_reopen() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("db");
+    let id = Uuid::new_v4();
+    let a = Uuid::new_v4();
+    let b = Uuid::new_v4();
+    let msg = Uuid::new_v4();
+    {
+        let db = rusqlite::Connection::open(&path)?;
+        db.execute_batch("CREATE TABLE events(seq INTEGER PRIMARY KEY,dialog TEXT NOT NULL,payload TEXT NOT NULL);
+          CREATE TABLE driver_checkpoints(seq INTEGER PRIMARY KEY REFERENCES events(seq),payload TEXT NOT NULL);")?;
+        for event in [
+            json!({"Created":{"id":a,"agent":"writer"}}),
+            json!({"Message":[msg,"q"]}),
+            json!({"AnswerStarted":{"segment":a,"messages":[msg]}}),
+            json!({"Answer":{"text":"a"}}),
+            json!({"Switch":{"id":b,"agent":"reviewer"}}),
+            json!({"SummaryStarted":{"segment":a,"covers_up_to":4}}),
+            json!({"Summary":{"text":"private summary","covers_up_to":4}}),
+            json!({"ProviderFailed":{"provider":"local","error":{"Other":"private details"},"retry_at":null}}),
+        ] {
+            db.execute(
+                "INSERT INTO events(dialog,payload) VALUES(?,?)",
+                [id.to_string(), event.to_string()],
+            )?;
+        }
+        db.execute("INSERT INTO driver_checkpoints VALUES(4,'saved')", [])?;
+    }
+    let store = DialogStore::open(&path)?;
+    let records = store.since(0)?;
+    assert!(
+        records
+            .iter()
+            .all(|r| r.envelope.created_at == 0 && r.envelope.caused_by.is_none())
+    );
+    assert!(
+        matches!(records[5].envelope.event,Event::SummaryStarted{covers_up_to,..} if covers_up_to==records[3].envelope.id)
+    );
+    assert!(
+        matches!(records[6].envelope.event,Event::SummaryFinished{covers_up_to} if covers_up_to==records[3].envelope.id)
+    );
+    assert_eq!(store.summary(records[6].envelope.id)?, "private summary");
+    assert_eq!(store.checkpoint(id, 4)?, "saved");
+    let ids: Vec<_> = records.iter().map(|r| r.envelope.id).collect();
+    let mut p = projection::Projection::default();
+    for r in records {
+        assert!(!serde_json::to_string(&r.envelope.event)?.contains("private"));
+        p.apply(r)?;
+    }
+    assert_eq!(p.segment.unwrap().id, b);
+    drop(store);
+    let store = DialogStore::open(&path)?;
+    assert_eq!(
+        ids,
+        store
+            .since(0)?
+            .iter()
+            .map(|r| r.envelope.id)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(store.summary(ids[6])?, "private summary");
+    Ok(())
+}
+
+#[test]
+fn invalid_legacy_summary_aborts_schema_upgrade() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("db");
+    let db = rusqlite::Connection::open(&path)?;
+    db.execute_batch(
+        "CREATE TABLE events(seq INTEGER PRIMARY KEY, dialog TEXT NOT NULL,payload TEXT NOT NULL);",
+    )?;
+    let payload = json!({"Summary":{"text":"private","covers_up_to":99}}).to_string();
+    db.execute(
+        "INSERT INTO events VALUES(1,?,?)",
+        [Uuid::new_v4().to_string(), payload.clone()],
+    )?;
+    drop(db);
+    assert!(DialogStore::open(&path).is_err());
+    let db = rusqlite::Connection::open(&path)?;
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM pragma_table_info('events')",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        3
+    );
+    assert_eq!(
+        db.query_row("SELECT payload FROM events", [], |r| r.get::<_, String>(0))?,
+        payload
+    );
+    Ok(())
+}
+
+#[test]
+fn shared_envelope_excludes_local_positions_and_provider_diagnostics() -> Result<()> {
+    let remote = Recipient::Remote(Uuid::new_v4());
+    let mut r = Envelope {
+        id: Uuid::new_v4(),
+        owner_machine: Uuid::new_v4(),
+        recipients: Recipients::InScope,
+        created_at: 123,
+        dialog: Uuid::new_v4(),
+        caused_by: None,
+        event: Event::Failed("internal".into()),
+    };
+    assert!(r.for_publication(remote).is_none());
+    r.event = Event::CommandAccepted;
+    assert!(r.for_publication(remote).is_none());
+    r.caused_by = Some(Uuid::new_v4());
+    let wire = serde_json::to_value(r.for_publication(remote).unwrap())?;
+    assert_eq!(
+        wire,
+        json!({"owner_machine":r.owner_machine,"recipient":remote,"id":r.id,"dialog":r.dialog,"created_at":123,"caused_by":r.caused_by,"event":"CommandAccepted"})
+    );
+    let error = policy::classify(dialog_segment::ProviderError::Other("internal".into()));
+    r.event = policy::failure("local".to_string(), error, 123);
+    assert!(!serde_json::to_string(&r.for_publication(remote).unwrap())?.contains("internal"));
+    Ok(())
+}
+
+#[test]
+fn ephemeral_updates_are_live_only() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("db");
+    let store = DialogStore::open(&path)?;
+    let mut live = store.live();
+    let changes = store.subscribe();
+    let id = Uuid::new_v4();
+    let start = Uuid::new_v4();
+    let delta = Event::AnswerDelta {
+        text: "fragment".into(),
+    };
+    assert!(store.commit(id, delta.clone().into()).is_err());
+    assert!(
+        store
+            .emit_live(
+                id,
+                start,
+                Event::Answer {
+                    text: "final".into()
+                }
+            )
+            .is_err()
+    );
+    store.emit_live(id, start, delta)?;
+    let update = live.try_recv()?;
+    assert_eq!(update.caused_by, Some(start));
+    assert_eq!(update.owner_machine, store.machine_id());
+    assert!(
+        update
+            .for_publication(Recipient::Remote(Uuid::new_v4()))
+            .is_some()
+    );
+    assert!(
+        update
+            .for_publication(Recipient::Machine(Uuid::new_v4()))
+            .is_none()
+    );
+    assert!(matches!(update.event,Event::AnswerDelta{text} if text=="fragment"));
+    assert!(!changes.has_changed()?);
+    assert!(store.since(0)?.is_empty());
+    assert!(store.live().try_recv().is_err());
+    drop(store);
+    assert!(DialogStore::open(&path)?.since(0)?.is_empty());
     Ok(())
 }

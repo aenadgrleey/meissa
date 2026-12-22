@@ -93,8 +93,8 @@ impl ProviderRegistry {
         }
         Ok(serde_json::from_str(&config)?)
     }
-    // Registrations are immutable for the lifetime of this experiment.
-    pub fn instance(&self, id: &str) -> Result<Arc<dyn Provider>> {
+    // Registrations are insert-only, so cached instances never need invalidation.
+    pub(crate) fn instance(&self, id: &str) -> Result<Arc<dyn Provider>> {
         let mut instances = self.instances.lock().unwrap();
         if let Some(instance) = instances.get(id) {
             return Ok(instance.clone());
@@ -111,6 +111,35 @@ impl ProviderRegistry {
     }
 }
 impl AgentRegistry {
+    /// Explicitly notify selected peer Machines that an agent configuration changed.
+    /// No registration details or provider credentials are copied.
+    pub fn announce_change(
+        &self,
+        agent: &str,
+        machines: &[crate::MachineId],
+    ) -> Result<crate::EventId> {
+        use crate::{Event, Recipient, Recipients, store::Entry};
+        use uuid::Uuid;
+        self.get(agent)?;
+        ensure!(
+            !machines.contains(&self.0.machine_id()),
+            "Expected another Machine"
+        );
+        let recipients =
+            Recipients::Only(machines.iter().copied().map(Recipient::Machine).collect());
+        let (_, event_id) = self.0.commit(
+            Uuid::nil(),
+            Entry {
+                recipients,
+                ..Event::AgentConfigurationChanged {
+                    agent: agent.into(),
+                }
+                .into()
+            },
+        )?;
+        Ok(event_id)
+    }
+
     pub fn open(store: DialogStore) -> Self {
         Self(store)
     }

@@ -1,7 +1,7 @@
-pub mod openai;
 use anyhow::{Context, Result};
 use dialog_segment::{Cursor, EventStream, OpenedSegment, Record};
 pub use provider_tests::ClaudeServer as Claude;
+pub use provider_tests::openai;
 use std::time::Duration;
 pub trait Resume {
     fn resume(&self, id: &str, after: Option<Cursor>) -> Result<OpenedSegment>;

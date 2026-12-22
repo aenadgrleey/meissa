@@ -256,6 +256,32 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
 
 [[package]]
+name = "dialog-events"
+version = "0.1.0"
+dependencies = [
+ "event-derive",
+ "serde",
+ "uuid",
+]
+
+[[package]]
+name = "dialog-orchestrator"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dialog-events",
+ "dialog-segment",
+ "rusqlite",
+ "segment-claude",
+ "segment-openai",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "uuid",
+]
+
+[[package]]
 name = "dialog-segment"
 version = "0.1.0"
 dependencies = [
@@ -322,6 +348,14 @@ checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "event-derive"
+version = "0.1.0"
+dependencies = [
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -907,18 +941,10 @@ name = "meissa-lab"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "axum",
- "dialog-segment",
- "futures-util",
+ "dialog-orchestrator",
  "provider-tests",
  "rusqlite",
- "segment-claude",
- "segment-openai",
- "serde",
- "serde_json",
- "tempfile",
  "tokio",
- "tokio-tungstenite",
  "tokio-util",
  "uuid",
 ]
@@ -1138,6 +1164,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-tungstenite",
 ]
 
 [[package]]

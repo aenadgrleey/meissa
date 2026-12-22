@@ -1,6 +1,20 @@
 //! A projection of provider health. Only explicit provider deadlines allow timed retries.
 use crate::store::Event;
-use dialog_segment::ProviderError;
+use dialog_events::ProviderErrorKind as ProviderError;
+
+// Discard adapter diagnostics before a shared event reaches the journal.
+pub fn classify(error: dialog_segment::ProviderError) -> ProviderError {
+    use dialog_segment::ProviderError::*;
+    match error {
+        AuthenticationRequired => ProviderError::AuthenticationRequired,
+        UsageLimitReached { resets_at } => ProviderError::UsageLimitReached { resets_at },
+        RateLimited { retry_after } => ProviderError::RateLimited { retry_after },
+        Unavailable => ProviderError::Unavailable,
+        ContextOverflow => ProviderError::ContextOverflow,
+        DeliveryUnknown => ProviderError::DeliveryUnknown,
+        Other(_) => ProviderError::Other,
+    }
+}
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -35,8 +49,11 @@ pub fn failure(provider: String, error: ProviderError, at: i64) -> Event {
 }
 
 #[derive(Default)]
-pub struct Pauses(pub HashMap<String, (ProviderError, Option<i64>)>);
+pub struct Pauses(HashMap<String, (ProviderError, Option<i64>)>);
 impl Pauses {
+    pub fn get(&self, provider: &str) -> Option<&(ProviderError, Option<i64>)> {
+        self.0.get(provider)
+    }
     pub fn apply(&mut self, event: &Event) {
         match event {
             Event::ProviderFailed {
@@ -59,7 +76,7 @@ impl Pauses {
             _ => {}
         }
     }
-    pub fn next(&self) -> Option<(&String, i64)> {
+    pub(crate) fn next(&self) -> Option<(&String, i64)> {
         self.0
             .iter()
             .filter_map(|(id, (_, until))| Some((id, (*until)?)))

@@ -4,7 +4,7 @@ This crate retains the single-connection probes and named stream experiments. Th
 
 ## What was verified
 
-Five offline tests use a real loopback WebSocket handshake and scripted Responses events. They cover disposable segment handles, cursor replay, incremental requests, interleaved streams, late output after cancellation, cache loss, structured recovery after disconnection and avoiding duplicate sends. Three pool tests in the production workspace cover instance and cursor isolation, capacity, idle eviction and expiration. The [Machine test](../machine/src/tests.rs) alternates A, B, A, B over two loopback sockets and verifies a cold restart. The offline tests use only dummy credentials.
+Five offline tests use a real loopback WebSocket handshake and scripted Responses events. They cover disposable segment handles, cursor replay, incremental requests, interleaved streams, late output after cancellation, cache loss, structured recovery after disconnection and avoiding duplicate sends. Three pool tests in the production workspace cover instance and cursor isolation, capacity, idle eviction and expiration. The [Machine test](../../machine/orchestrator/src/tests.rs) alternates A, B, A, B over two loopback sockets and verifies a cold restart. The offline tests use only dummy credentials.
 
 On 2026-12-21 the live two-turn test passed with ChatGPT plan OAuth and `gpt-6.3-astra` on the public Responses WebSocket. The first request used `store: false`. A new handle recalled the UUID using only the follow-up input and `previous_response_id` on the same connection. Live reconnection remains untested.
 
