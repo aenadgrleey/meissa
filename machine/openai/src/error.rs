@@ -21,6 +21,7 @@ fn code_error(code: &str, reset: Option<i64>, delay: Option<u64>) -> Option<Prov
             AuthenticationRequired
         }
         "subscription_sharing_usage_limit_exceeded"
+        | "subscription_sharing_workplace_individual_usage_limit_exceeded"
         | "usage_limit_reached"
         | "insufficient_quota" => UsageLimitReached { resets_at: reset },
         "rate_limit_exceeded" | "rate_limit_error" => RateLimited { retry_after: delay },

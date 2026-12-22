@@ -54,6 +54,20 @@ impl State {
 }
 
 impl Provider {
+    pub fn managed(
+        model: String,
+        access: impl Fn() -> Result<super::Access> + Send + Sync + 'static,
+        allowed: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Self {
+        Self::with_endpoint(
+            Endpoint::Managed {
+                access: Arc::new(access),
+                allowed: Arc::new(allowed),
+            },
+            model,
+        )
+    }
+
     pub fn chatgpt() -> Self {
         Self::new(crate::DEFAULT_MODEL, None)
     }

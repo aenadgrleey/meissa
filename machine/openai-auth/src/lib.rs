@@ -2,7 +2,6 @@ use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header, jwk::JwkSet};
 use reqwest::{Url, blocking::Client};
-use security_framework::passwords::{get_generic_password, set_generic_password};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -11,29 +10,21 @@ use std::{
     process::Command,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+mod keychain;
+use keychain::{read, save};
 mod local;
 #[doc(hidden)]
 pub use local::serve_local_auth;
 
-const SERVICE: &str = "meissa.openai.direct";
-const API: &str = "https://api.openai.com/v1";
-const TOKEN: &str = "https://auth.openai.com/api/accounts/oauth/token";
-const DIRECT: &str = "chatgpt.tokens.use.direct";
-fn read(key: &str) -> Result<Option<Value>> {
-    match get_generic_password(SERVICE, key) {
-        Ok(v) => Ok(Some(serde_json::from_slice(&v)?)),
-        Err(e) if e.code() == -25300 => Ok(None),
-        Err(e) => Err(e.into()),
-    }
-}
-fn save(key: &str, v: &Value) -> Result<()> {
-    set_generic_password(SERVICE, key, &serde_json::to_vec(v)?)?;
-    ensure!(
-        read(key)?.as_ref() == Some(v),
-        "Keychain verification failed"
-    );
-    Ok(())
-}
+// Public native OAuth client used by Codex. No client secret is involved.
+const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
+const REDIRECT: &str = "http://localhost:1455/auth/callback";
+const TOKEN: &str = "https://auth.openai.com/oauth/token";
+const USAGE: &str = "https://chatgpt.com/backend-api/wham/usage";
+const AUTH_CLAIM: &str = "https://api.openai.com/auth";
+mod direct;
+pub use direct::{access, profile_access};
+
 fn random() -> String {
     B64.encode(rand::random::<[u8; 32]>())
 }
@@ -49,7 +40,7 @@ fn field<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
         .with_context(|| format!("Missing {k}"))
 }
 
-fn callback(target: &str, state: &str) -> Result<(String, String)> {
+fn callback(target: &str, state: &str) -> Result<String> {
     let u = Url::parse(&format!("http://127.0.0.1{target}"))
         .map_err(|_| anyhow::anyhow!("Invalid callback"))?;
     ensure!(u.path() == "/auth/callback", "Wrong path");
@@ -71,39 +62,33 @@ fn callback(target: &str, state: &str) -> Result<(String, String)> {
         !u.query_pairs().any(|(k, _)| k == "error"),
         "Authorization declined or unavailable"
     );
-    let id = get("client_id")?;
-    ensure!(id != "dynamic_agent_client", "Missing issued ID");
-    Ok((get("code")?, id))
+    if u.query_pairs().any(|(k, _)| k == "client_id") {
+        ensure!(get("client_id")? == CLIENT_ID, "Wrong OAuth client");
+    }
+    get("code")
 }
-fn sign_in(http: &Client) -> Result<Value> {
-    let host = match read("host")? {
-        Some(v) => v,
-        None => {
-            let v = json!(uuid::Uuid::new_v4().urn().to_string());
-            save("host", &v)?;
-            v
-        }
-    };
-    let listener = TcpListener::bind("127.0.0.1:0")?;
-    let redirect = format!("http://{}/auth/callback", listener.local_addr()?);
-    let (state, nonce, verifier) = (random(), random(), random());
-    let mut url = Url::parse("https://auth.openai.com/api/accounts/authorize")?;
+
+fn authorization_url(state: &str, verifier: &str) -> Result<Url> {
+    let mut url = Url::parse("https://auth.openai.com/oauth/authorize")?;
     url.query_pairs_mut().extend_pairs([
-        ("client_id", "dynamic_agent_client"),
-        ("ext_agent_host_id", host.as_str().context("Missing host")?),
-        ("agent_name_hint", "Meissa"),
+        ("client_id", CLIENT_ID),
         ("response_type", "code"),
-        ("redirect_uri", &redirect),
-        (
-            "scope",
-            "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct",
-        ),
-        ("resource", API),
-        ("state", &state),
-        ("nonce", &nonce),
+        ("redirect_uri", REDIRECT),
+        ("scope", "openid profile email offline_access"),
+        ("state", state),
         ("code_challenge_method", "S256"),
-        ("code_challenge", &B64.encode(Sha256::digest(&verifier))),
+        ("code_challenge", &B64.encode(Sha256::digest(verifier))),
+        ("id_token_add_organizations", "true"),
+        ("codex_cli_simplified_flow", "true"),
+        ("originator", "meissa"),
     ]);
+    Ok(url)
+}
+
+fn sign_in(http: &Client) -> Result<Value> {
+    let listener = TcpListener::bind("127.0.0.1:1455").context("Codex login port in use")?;
+    let (state, verifier) = (random(), random());
+    let url = authorization_url(&state, &verifier)?;
     eprintln!("Continue with ChatGPT in Zen. Waiting for approval for 15 minutes.");
     ensure!(
         Command::new("/usr/bin/open")
@@ -115,7 +100,7 @@ fn sign_in(http: &Client) -> Result<Value> {
     );
     listener.set_nonblocking(true)?;
     let deadline = Instant::now() + Duration::from_secs(900);
-    let (code, id) = loop {
+    let code = loop {
         ensure!(Instant::now() < deadline, "Sign-in timed out");
         let mut stream = match listener.accept() {
             Ok((s, _)) => s,
@@ -142,6 +127,12 @@ fn sign_in(http: &Client) -> Result<Value> {
         if !target.starts_with("/auth/callback?") {
             continue;
         }
+        let Ok(url) = Url::parse(&format!("http://127.0.0.1{target}")) else {
+            continue;
+        };
+        if !url.query_pairs().any(|(k, v)| k == "state" && v == state) {
+            continue;
+        }
         let result = callback(target, &state);
         let star = base64::engine::general_purpose::STANDARD
             .encode(include_bytes!("../../../assets/icon.png"));
@@ -158,11 +149,10 @@ fn sign_in(http: &Client) -> Result<Value> {
         .post(TOKEN)
         .form(&[
             ("grant_type", "authorization_code"),
-            ("client_id", &id),
+            ("client_id", CLIENT_ID),
             ("code", &code),
             ("code_verifier", &verifier),
-            ("redirect_uri", &redirect),
-            ("resource", API),
+            ("redirect_uri", REDIRECT),
         ])
         .send()?
         .error_for_status()?
@@ -178,55 +168,79 @@ fn sign_in(http: &Client) -> Result<Value> {
         .find(&header.kid.context("No key ID")?)
         .context("Unknown signing key")?;
     let mut checks = Validation::new(Algorithm::RS256);
-    checks.set_audience(&[&id]);
+    checks.set_audience(&[CLIENT_ID]);
     checks.set_issuer(&["https://auth.openai.com"]);
     let claims = decode::<Value>(token, &DecodingKey::from_jwk(key)?, &checks)?.claims;
-    ensure!(claims["nonce"] == nonce, "Nonce mismatch");
     data["subject"] = json!(field(&claims, "sub")?);
-    data["client_id"] = json!(id);
+    data["email"] = claims["email"].clone();
+    data["name"] = claims["name"].clone();
+    let workspace = workspace_id(&data)?;
+    if let Some(id) = claims[AUTH_CLAIM]["chatgpt_account_id"].as_str() {
+        ensure!(id == workspace, "Mismatched ChatGPT workspace");
+    }
+    data["workspace_id"] = json!(workspace);
     Ok(data)
 }
+
+// Read routing metadata from the access token received directly from the
+// token endpoint. Identity is established separately by the verified ID token.
+fn workspace_id(data: &Value) -> Result<String> {
+    let token = field(data, "access_token")?;
+    let payload = token.split('.').nth(1).context("Missing ChatGPT claims")?;
+    let claims: Value = serde_json::from_slice(&B64.decode(payload)?)?;
+    Ok(field(&claims[AUTH_CLAIM], "chatgpt_account_id")?.to_owned())
+}
+
 // Keep only the short-lived access token in process memory between requests.
 // Serialize reads and refreshes across sessions in this process.
 #[derive(Default)]
-struct AccessCache(Option<(String, u64)>);
+struct AccessCache(Option<Credentials>);
 
 impl AccessCache {
-    fn get(&mut self, now: u64, load: impl FnOnce() -> Result<(String, u64)>) -> Result<String> {
-        if let Some((token, expiry)) = &self.0
-            && *expiry > now + 90
+    fn get(
+        &mut self,
+        now: u64,
+        action: Action,
+        load: impl FnOnce() -> Result<Option<Credentials>>,
+    ) -> Result<Option<Credentials>> {
+        if action == Action::Read
+            && let Some(v) = &self.0
+            && v.expires > now + 90
         {
-            return Ok(token.clone());
+            return Ok(Some(v.clone()));
         }
         self.0 = None;
-        let (token, expiry) = load()?;
-        self.0 = Some((token.clone(), expiry));
-        Ok(token)
+        self.0 = load()?;
+        Ok(self.0.clone())
     }
 }
 
-/// Blocking OAuth entry point for the Responses WebSocket driver.
-pub fn account_access(account: Option<&str>) -> Result<String> {
-    let client = oauth_client()?;
-    match account {
-        Some(label) => profile_access(&client, label),
-        None => access(&client),
+pub fn usage(value: &Credentials) -> Result<Value> {
+    let http = oauth_client()?;
+    request_usage(&http, USAGE, value)
+}
+
+fn request_usage(http: &Client, endpoint: &str, value: &Credentials) -> Result<Value> {
+    let result: Value = http
+        .get(endpoint)
+        .bearer_auth(&value.token)
+        .header("ChatGPT-Account-Id", &value.workspace_id)
+        .header("originator", "meissa")
+        .send()?
+        .error_for_status()?
+        .json()?;
+    if let Some(id) = result["account_id"].as_str() {
+        ensure!(id == value.workspace_id, "Mismatched usage workspace");
     }
+    Ok(result)
 }
 
 fn oauth_client() -> Result<Client> {
     Ok(Client::builder()
+        .user_agent(concat!("meissa/", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(30))
         .redirect(reqwest::redirect::Policy::none())
         .build()?)
-}
-
-pub fn access(http: &Client) -> Result<String> {
-    static CACHE: std::sync::Mutex<AccessCache> = std::sync::Mutex::new(AccessCache(None));
-    CACHE
-        .lock()
-        .map_err(|_| anyhow::anyhow!("Access cache unavailable"))?
-        .get(now(), || load_access(http, "account"))
 }
 
 fn refresh(http: &Client, endpoint: &str, old: &Value) -> Result<Value> {
@@ -234,24 +248,29 @@ fn refresh(http: &Client, endpoint: &str, old: &Value) -> Result<Value> {
         .post(endpoint)
         .form(&[
             ("grant_type", "refresh_token"),
-            ("client_id", field(old, "client_id")?),
+            ("client_id", CLIENT_ID),
             ("refresh_token", field(old, "refresh_token")?),
-            ("resource", API),
         ])
         .send()?;
     if !res.status().is_success() {
         bail!("Refresh failed: {}", res.status())
     }
     let mut next: Value = res.json()?;
-    for k in ["scope", "id_token", "refresh_token"] {
-        if next[k].is_null() {
-            next[k] = old[k].clone()
-        }
+    ensure!(
+        workspace_id(&next)? == field(old, "workspace_id")?,
+        "Refreshed workspace changed"
+    );
+    if next["refresh_token"].is_null() {
+        next["refresh_token"] = old["refresh_token"].clone();
     }
-    for k in ["client_id", "subject"] {
+    for k in ["workspace_id", "subject", "email", "name"] {
         next[k] = old[k].clone()
     }
     Ok(next)
+}
+
+pub fn validate_label(label: &str) -> Result<()> {
+    profile_key(label).map(drop)
 }
 
 fn profile_key(label: &str) -> Result<String> {
@@ -265,97 +284,151 @@ fn profile_key(label: &str) -> Result<String> {
     Ok(format!("account:{label}"))
 }
 
-/// An explicit local registration. The original account remains under its legacy key.
-pub fn profile_access(http: &Client, label: &str) -> Result<String> {
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct Credentials {
+    pub token: String,
+    pub subject: String,
+    pub workspace_id: String,
+    pub email: Option<String>,
+    pub name: Option<String>,
+    expires: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum Action {
+    Read,
+    SignIn,
+    SignOut,
+}
+
+pub fn account(account: Option<&str>, action: Action) -> Result<Option<Credentials>> {
+    credentials(&oauth_client()?, account, action)
+}
+
+fn credentials(http: &Client, label: Option<&str>, action: Action) -> Result<Option<Credentials>> {
     use std::{
         collections::HashMap,
         sync::{Arc, LazyLock, Mutex},
     };
-    static PROFILES: LazyLock<Mutex<HashMap<String, Arc<Mutex<AccessCache>>>>> =
-        LazyLock::new(Default::default);
-    let key = profile_key(label)?;
+    type Profiles = HashMap<String, Arc<Mutex<AccessCache>>>;
+    static PROFILES: LazyLock<Mutex<Profiles>> = LazyLock::new(Default::default);
+    let key = label
+        .map(profile_key)
+        .transpose()?
+        .unwrap_or_else(|| "account".to_string());
     let cache = PROFILES
         .lock()
         .map_err(|_| anyhow::anyhow!("Profile cache unavailable"))?
         .entry(key.clone())
         .or_default()
         .clone();
-    cache
+    let mut cache = cache
         .lock()
-        .map_err(|_| anyhow::anyhow!("Access cache unavailable"))?
-        .get(now(), || load_access(http, &key))
+        .map_err(|_| anyhow::anyhow!("Profile cache unavailable"))?;
+    cache.get(now(), action, || {
+        if let Some(helper) = option_env!("MEISSA_AUTH_HELPER") {
+            return local::request(helper, &key, action);
+        }
+        keychain_access(http, &key, action)
+    })
 }
 
-fn load_access(http: &Client, key: &str) -> Result<(String, u64)> {
-    if let Some(helper) = option_env!("MEISSA_AUTH_HELPER") {
-        return local::request(helper, key);
+fn keychain_access(http: &Client, key: &str, action: Action) -> Result<Option<Credentials>> {
+    if action == Action::SignOut {
+        keychain::delete(key)?;
+        return Ok(None);
     }
-    keychain_access(http, key)
-}
-
-fn keychain_access(http: &Client, key: &str) -> Result<(String, u64)> {
     let mut data = match read(key)? {
+        None if action == Action::Read => return Ok(None),
         None => {
             let new = sign_in(http)?;
-            if key != "account" {
-                if let Some(primary) = read("account")? {
-                    ensure!(
-                        field(&new, "subject")? != field(&primary, "subject")?,
-                        "The original account was selected. No additional profile saved."
-                    );
-                }
-                ensure!(
-                    read(key)?.is_none(),
-                    "Profile was registered by another process"
-                );
-            }
+            ensure!(
+                read(key)?.is_none(),
+                "Profile was registered by another process"
+            );
+            new
+        }
+        Some(old) if action == Action::SignIn => {
+            let new = sign_in(http)?;
+            ensure!(
+                field(&new, "subject")? == field(&old, "subject")?
+                    && field(&new, "workspace_id")? == field(&old, "workspace_id")?,
+                "Different account selected. Create a separate profile."
+            );
             new
         }
         Some(old) => {
             if old["expires_at"].as_u64().unwrap_or(0) > now() + 90 {
-                return Ok((
-                    field(&old, "access_token")?.to_owned(),
-                    old["expires_at"].as_u64().context("No expiry")?,
-                ));
+                return saved(&old).map(Some);
             }
             refresh(http, TOKEN, &old)?
         }
     };
-    ensure!(
-        field(&data, "scope")?
-            .split_whitespace()
-            .any(|s| s == DIRECT),
-        "ChatGPT plan access not granted"
-    );
+    // Retain only the identity fields needed after login.
+    if let Some(fields) = data.as_object_mut() {
+        fields.remove("id_token");
+    }
     field(&data, "refresh_token")?;
     data["expires_at"] = json!(now() + data["expires_in"].as_u64().context("No token lifetime")?);
-    let token = field(&data, "access_token")?.to_owned();
+    let value = saved(&data)?;
     save(key, &data)?;
-    eprintln!("Verified saved Meissa registration in Keychain.");
-    Ok((token, data["expires_at"].as_u64().context("No expiry")?))
+    Ok(Some(value))
+}
+
+fn saved(data: &Value) -> Result<Credentials> {
+    Ok(Credentials {
+        token: field(data, "access_token")?.into(),
+        expires: data["expires_at"].as_u64().context("No expiry")?,
+        subject: field(data, "subject")?.into(),
+        workspace_id: field(data, "workspace_id")?.into(),
+        email: data["email"].as_str().map(str::to_owned),
+        name: data["name"].as_str().map(str::to_owned),
+    })
 }
 
 #[test]
 fn repeated_requests_use_memory_until_refresh_window() -> Result<()> {
     let mut cache = AccessCache::default();
-    cache.get(0, || Ok(("first".into(), 200)))?;
+    let load = || {
+        Ok(Some(Credentials {
+            token: "fixture".into(),
+            subject: "id".into(),
+            workspace_id: "workspace".into(),
+            name: None,
+            email: None,
+            expires: 200,
+        }))
+    };
+    cache.get(0, Action::Read, load)?;
     for t in [1, 2, 109] {
-        assert_eq!(
-            cache.get(t, || panic!("unexpected Keychain read"))?,
-            "first"
+        assert!(
+            cache
+                .get(t, Action::Read, || panic!("unexpected Keychain read"))?
+                .is_some()
         );
     }
-    assert!(cache.get(110, || bail!("refresh failed")).is_err());
-    assert_eq!(cache.get(111, || Ok(("second".into(), 400)))?, "second");
+    assert!(
+        cache
+            .get(110, Action::Read, || bail!("refresh failed"))
+            .is_err()
+    );
+    cache.get(111, Action::Read, load)?;
+    cache.get(112, Action::SignOut, || Ok(None))?;
+    assert!(cache.get(113, Action::Read, || Ok(None))?.is_none());
     Ok(())
 }
 
 #[test]
 fn callback_binding() {
-    let path = "/auth/callback?state=s&code=c&client_id=id";
-    assert_eq!(callback(path, "s").unwrap(), ("c".into(), "id".into()));
+    let path = "/auth/callback?state=s&code=c";
+    assert_eq!(callback(path, "s").unwrap(), "c");
     assert!(callback(path, "other").is_err());
-    for suffix in ["&state=s", "&error=access_denied", "&code=d"] {
+    for suffix in [
+        "&state=s",
+        "&error=access_denied",
+        "&code=d",
+        "&client_id=wrong",
+    ] {
         assert!(callback(&format!("{path}{suffix}"), "s").is_err())
     }
 }

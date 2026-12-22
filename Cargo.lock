@@ -1001,6 +1001,7 @@ dependencies = [
  "rand 0.8.5",
  "reqwest",
  "security-framework",
+ "serde",
  "serde_json",
  "sha2",
  "tokio",

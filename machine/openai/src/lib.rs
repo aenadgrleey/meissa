@@ -4,7 +4,7 @@ mod error;
 mod websocket;
 use dialog_segment::ProviderError;
 pub use error::classify_openai;
-pub use websocket::Provider;
+pub use websocket::{Access, Provider};
 
 use anyhow::{Context, Result, bail, ensure};
 use dialog_segment::Provider as _;

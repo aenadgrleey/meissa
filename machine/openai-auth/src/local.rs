@@ -1,5 +1,5 @@
 //! A fixed, separately installed Keychain client for opt-in macOS development builds.
-use super::{keychain_access, oauth_client, profile_key};
+use super::{Action, Credentials, keychain_access, oauth_client, profile_key};
 use anyhow::{Context, Result, ensure};
 use core_foundation::{base::TCFType, data::CFData, url::CFURL};
 use security_framework::os::macos::code_signing::{
@@ -25,7 +25,7 @@ fn requirement(id: &str) -> Result<SecRequirement> {
     Ok(format!(r#"identifier "{id}" and certificate leaf = H"{cert}""#).parse()?)
 }
 
-pub(super) fn request(path: &str, key: &str) -> Result<(String, u64)> {
+pub(super) fn request(path: &str, key: &str, action: Action) -> Result<Option<Credentials>> {
     let url = CFURL::from_path(Path::new(path), false).context("Invalid helper path")?;
     SecStaticCode::from_path(&url, Flags::NONE)?.check_validity(
         Flags::STRICT_VALIDATE,
@@ -38,7 +38,8 @@ pub(super) fn request(path: &str, key: &str) -> Result<(String, u64)> {
         .stdout(Stdio::null())
         .spawn()?;
     let response = (|| -> Result<_> {
-        client.write_all(key.as_bytes())?;
+        // An old helper rejects JSON before reading Keychain or starting OAuth.
+        client.write_all(&serde_json::to_vec(&("codex", key, action))?)?;
         client.shutdown(Shutdown::Write)?;
         let mut bytes = Vec::new();
         client.take(65537).read_to_end(&mut bytes)?;
@@ -79,12 +80,15 @@ fn verify_peer(socket: &UnixStream, expected: &SecRequirement) -> Result<()> {
 pub fn serve_local_auth() -> Result<()> {
     let mut socket = UnixStream::from(std::io::stdin().as_fd().try_clone_to_owned()?);
     verify_peer(&socket, &requirement("dev.meissa.local")?)?;
-    let mut key = String::new();
-    (&socket).take(57).read_to_string(&mut key)?;
+    let mut request = Vec::new();
+    (&socket).take(129).read_to_end(&mut request)?;
+    ensure!(request.len() <= 128, "Invalid auth request");
+    let (protocol, key, action): (String, String, Action) = serde_json::from_slice(&request)?;
+    ensure!(protocol == "codex", "Unsupported authentication protocol");
     if key != "account" {
         profile_key(key.strip_prefix("account:").context("Invalid account")?)?;
     }
-    let reply = keychain_access(&oauth_client()?, &key)?;
+    let reply = keychain_access(&oauth_client()?, &key, action)?;
     socket.write_all(&serde_json::to_vec(&reply)?)?;
     Ok(())
 }
