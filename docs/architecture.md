@@ -141,7 +141,6 @@ contracts/
 cli/              Local host, interactive terminal and JSON Lines clients
 core/             Shared client operations and socket protocol
 machine/          Rust, the agent
-server/           Unused config of the earlier sync plan
 remote/
   android/        Kotlin, Compose
   interactive/    Optional Rust interaction logic for desktop and terminal

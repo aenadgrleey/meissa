@@ -14,8 +14,8 @@ See the [first local Machine milestone](machine.md) for the C4 design and accept
 
 - **Machine text segments** (2026-12-21). OpenAI and Claude Code implement one segment interface. The [provider suite](../machine/provider-tests/README.md) retains the direct tests. The [CLI](../cli/README.md) uses persistent dialogs.
 
-- **Repo layout** (Nash, 2026-12-20). `contracts/`, `core/`, `machine/`, `server/`, `remote/android/`, `experiments/`, `docs/`.
-- **PowerSync experiment closed** (Nash, 2026-12-20). It met its targets on desktop. The plan was dropped on 2026-12-25. The code is in git history at `9c54ae3`.
+- **Repo layout** (Nash, 2026-12-20). `contracts/`, `core/`, `machine/`, `remote/android/`, `experiments/`, `docs/`.
+- **PowerSync experiment closed** (Nash, 2026-12-20). It met its targets on desktop. The plan was dropped on 2026-12-25. The code is in git history at `9c54ae3`, the Supabase and PowerSync config at `8bab945`. Shared projects may need a server again.
 - **Query sync spike** (2026-12-25). Machine and Remotes exchange rows and commands over a local socket, offline work included. Details in [experiments/query-sync](../experiments/query-sync/README.md).
 - **One tool through ACP** (experiment, 2026-12-20). Claude Code and Codex, driven through ACP on the user's own subscription, ran zero tools other than `code` in 120 task runs. Details in [experiments/acp-one-tool](../experiments/acp-one-tool/README.md).
 

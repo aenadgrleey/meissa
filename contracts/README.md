@@ -31,4 +31,4 @@ Feedback always references a command in the same dialog. Machine enforces the li
 
 `AnswerDelta` is ephemeral. Rebuild the transcript using durable `Answer` events. The tool progress variants describe display updates only. They do not authorize execution or replace private execution checkpoints.
 
-The contract does not implement transport, permissions or deduplication. The `records/` directory is reserved for JSON Schema. `server-api/` is left from the earlier plan with a data server. A phone will receive rows instead of these events, see [architecture](../docs/architecture.md#rows-down-commands-up).
+The contract does not implement transport, permissions or deduplication. The `records/` directory is reserved for JSON Schema. A phone will receive rows instead of these events, see [architecture](../docs/architecture.md#rows-down-commands-up).
