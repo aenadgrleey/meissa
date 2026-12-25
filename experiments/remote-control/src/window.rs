@@ -1,153 +1,176 @@
-//! A fake chat window. It owns its draft and decides what callers may do.
-use crate::{Action, CallError, CallResult, Code, parse};
+//! A fake chat window. It shows its state and applies simple actions. It never waits for
+//! anyone. Work with several steps, such as a translation, is a program outside the window.
+use crate::{Action as Described, CallError, Code, NoArgs, catalog_of, split};
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// What others may ask of this window. Buttons, the CLI and programs use the same list.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(
+    tag = "method",
+    content = "args",
+    rename_all = "camelCase",
+    deny_unknown_fields
+)]
+pub enum Action {
+    /// Replace the draft. `rev` is the revision you read
+    SetDraft { text: String, rev: u64 },
+    /// Show or hide the keyboard
+    ToggleKeyboard {},
+    /// Show or hide the sidebar
+    ToggleSidebar {},
+}
+
+/// What others may see.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Shared {
+    pub draft: Draft,
+    /// Null when this window has none.
+    pub keyboard: Option<bool>,
+    pub sidebar: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Draft {
     pub text: String,
     pub rev: u64,
 }
 
-#[derive(Default)]
+/// Everything that can happen to the window. Only `Action` can come from outside.
+pub enum Event {
+    Action(Action),
+    Typed(String),
+    /// Stands in for a panel or mini-app appearing and disappearing.
+    Available {
+        method: String,
+        on: bool,
+    },
+}
+
+#[derive(Clone)]
 pub struct State {
-    pub draft: Draft,
-    pub sidebar: bool,
-    pub keyboard: bool,
-}
-
-impl State {
-    /// Typing and chat.setDraft both end up here.
-    fn write_draft(&mut self, text: String) {
-        self.draft.text = text;
-        self.draft.rev += 1;
-    }
-}
-
-type Handler = Box<dyn Fn(&mut State, Value) -> CallResult + Send>;
-
-pub struct Window {
-    pub state: State,
-    actions: Vec<(Action, Handler)>,
+    shared: Shared,
     off: BTreeSet<String>,
 }
 
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct NoArgs {}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct SetDraft {
-    text: String,
-    /// The revision returned by chat.getDraft.
-    rev: u64,
-}
-
-/// The schema and the parser come from the same type.
-fn action<A: DeserializeOwned + JsonSchema>(
-    method: &str,
-    description: &str,
-    run: impl Fn(&mut State, A) -> CallResult + Send + 'static,
-) -> (Action, Handler) {
-    let action = Action {
-        method: method.into(),
-        description: description.into(),
-        args: json!(schemars::schema_for!(A)),
-    };
-    (
-        action,
-        Box::new(move |state, args| run(state, parse(args)?)),
-    )
-}
-
-impl Window {
-    /// `laptop` has a sidebar. Every other window behaves like a phone.
-    pub fn new(name: &str) -> Self {
-        let mut actions = vec![
-            action(
-                "chat.getDraft",
-                "Read the draft in this window",
-                |s, _: NoArgs| Ok(json!(s.draft)),
-            ),
-            action(
-                "chat.setDraft",
-                "Replace the draft in this window",
-                |s, args: SetDraft| {
-                    if s.draft.rev != args.rev {
-                        let text = format!("Draft is at rev {}, not {}", s.draft.rev, args.rev);
+/// The only code that changes a window, whoever asked. An error changes nothing.
+pub fn reduce(state: &State, event: Event) -> Result<State, CallError> {
+    let mut next = state.clone();
+    let shared = &mut next.shared;
+    match event {
+        Event::Typed(text) => shared.draft.write(text),
+        Event::Available { method, on: true } => _ = next.off.remove(&method),
+        Event::Available { method, on: false } => _ = next.off.insert(method),
+        Event::Action(action) => {
+            let (method, _) = split(&action);
+            if !state.allows(&method) {
+                return Err(unknown(&method));
+            }
+            match action {
+                Action::SetDraft { text, rev } => {
+                    if shared.draft.rev != rev {
+                        let text = format!("Draft is at rev {}, not {rev}", shared.draft.rev);
                         return Err(CallError::new(Code::Stale, text));
                     }
-                    s.write_draft(args.text);
-                    Ok(json!(s.draft))
-                },
-            ),
-        ];
-        actions.push(if name == "laptop" {
-            action(
-                "sidebar.toggle",
-                "Show or hide the sidebar",
-                |s, _: NoArgs| {
-                    s.sidebar = !s.sidebar;
-                    Ok(json!({ "visible": s.sidebar }))
-                },
-            )
-        } else {
-            action(
-                "keyboard.toggle",
-                "Show or hide the keyboard",
-                |s, _: NoArgs| {
-                    s.keyboard = !s.keyboard;
-                    Ok(json!({ "visible": s.keyboard }))
-                },
-            )
-        });
-        Self {
-            state: State::default(),
-            actions,
-            off: BTreeSet::new(),
+                    shared.draft.write(text);
+                }
+                Action::ToggleKeyboard {} => shared.keyboard = shared.keyboard.map(|on| !on),
+                Action::ToggleSidebar {} => shared.sidebar = shared.sidebar.map(|on| !on),
+            }
         }
     }
+    Ok(next)
+}
 
-    pub fn catalog(&self) -> Vec<Action> {
-        self.actions
-            .iter()
-            .map(|(action, _)| action)
-            .filter(|a| !self.off.contains(&a.method))
-            .cloned()
+impl Draft {
+    fn write(&mut self, text: String) {
+        self.text = text;
+        self.rev += 1;
+    }
+}
+
+impl State {
+    /// `laptop` has a sidebar. Every other window behaves like a phone.
+    pub fn new(name: &str) -> Self {
+        let laptop = name == "laptop";
+        let shared = Shared {
+            draft: Draft::default(),
+            keyboard: (!laptop).then_some(false),
+            sidebar: laptop.then_some(false),
+        };
+        let off = BTreeSet::new();
+        Self { shared, off }
+    }
+
+    pub fn shared(&self) -> &Shared {
+        &self.shared
+    }
+
+    /// Reading the state, then the actions that work right now.
+    pub fn catalog(&self) -> Vec<Described> {
+        let read = Described::new::<NoArgs, Shared>("state", "Read what this window shows");
+        let actions = catalog_of::<Action>().into_iter();
+        std::iter::once(read)
+            .chain(actions.filter(|action| self.allows(&action.method)))
             .collect()
     }
 
-    /// The user typed in this window.
-    pub fn type_text(&mut self, text: &str) {
-        self.state.write_draft(text.into());
+    fn allows(&self, method: &str) -> bool {
+        !self.off.contains(method)
+            && match method {
+                "toggleKeyboard" => self.shared.keyboard.is_some(),
+                "toggleSidebar" => self.shared.sidebar.is_some(),
+                _ => true,
+            }
     }
+}
 
-    /// Stands in for a slot or mini-app appearing and disappearing.
-    pub fn set_available(&mut self, method: &str, available: bool) -> bool {
-        if !self.actions.iter().any(|(a, _)| a.method == method) {
-            return false;
+impl Action {
+    /// Read a call that arrived by name.
+    pub fn parse(method: &str, args: Value) -> Result<Self, CallError> {
+        if !catalog_of::<Self>().iter().any(|a| a.method == method) {
+            return Err(unknown(method));
         }
-        if available {
-            self.off.remove(method);
-        } else {
-            self.off.insert(method.into());
-        }
-        true
+        crate::parse(json!({ "method": method, "args": args }))
     }
+}
 
-    pub fn call(&mut self, method: &str, args: Value) -> CallResult {
-        let handler = self
-            .actions
-            .iter()
-            .find(|(a, _)| a.method == method && !self.off.contains(method))
-            .map(|(_, handler)| handler)
-            .ok_or_else(|| {
-                let text = format!("This window has no action '{method}' right now");
-                CallError::new(Code::UnknownAction, text)
-            })?;
-        handler(&mut self.state, args)
+fn unknown(method: &str) -> CallError {
+    let text = format!("This window has no action '{method}' right now");
+    CallError::new(Code::UnknownAction, text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_action_gives_a_new_state_or_a_reason() {
+        let act = |state: &State, action| reduce(state, Event::Action(action));
+        let set = |rev| Action::SetDraft {
+            text: "new".into(),
+            rev,
+        };
+        let phone = reduce(&State::new("phone"), Event::Typed("typed".into())).unwrap();
+        assert_eq!(act(&phone, set(0)).err().unwrap().code, Code::Stale);
+        let next = act(&phone, set(1)).unwrap();
+        assert_eq!(
+            (next.shared.draft.text.as_str(), next.shared.draft.rev),
+            ("new", 2)
+        );
+
+        // A phone has no sidebar, and its catalog agrees.
+        let error = act(&phone, Action::ToggleSidebar {}).err().unwrap();
+        assert_eq!(error.code, Code::UnknownAction);
+        assert!(phone.catalog().iter().all(|a| a.method != "toggleSidebar"));
+        let next = act(&phone, Action::ToggleKeyboard {}).unwrap();
+        assert_eq!(next.shared.keyboard, Some(true));
+
+        // A panel that went away refuses the same action.
+        let method = "toggleKeyboard".into();
+        let hidden = reduce(&next, Event::Available { method, on: false }).unwrap();
+        assert!(act(&hidden, Action::ToggleKeyboard {}).is_err());
     }
 }

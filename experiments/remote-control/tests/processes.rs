@@ -1,121 +1,11 @@
 //! Every check drives real processes through the public CLI or SDK.
-use anyhow::{Context, Result, ensure};
-use remote_control_spike::{CallError, Code, sdk::Meissa};
-use serde_json::{Value, json};
-use std::{path::PathBuf, process::Stdio, time::Duration};
-use tempfile::TempDir;
-use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
-    process::{Child, ChildStdin, ChildStdout, Command},
-};
+mod common;
+use anyhow::{Result, ensure};
+use common::Spike;
+use remote_control_spike::{Code, sdk::Meissa, window::Action};
+use serde_json::json;
 
-struct Process {
-    child: Child,
-    stdin: ChildStdin,
-    stdout: Lines<BufReader<ChildStdout>>,
-}
-
-impl Process {
-    async fn wait_for(&mut self, text: &str) -> Result<()> {
-        let search = async {
-            while let Some(line) = self.stdout.next_line().await? {
-                if line.contains(text) {
-                    return Ok(());
-                }
-            }
-            anyhow::bail!("Process ended before printing {text:?}")
-        };
-        tokio::time::timeout(Duration::from_secs(10), search)
-            .await
-            .with_context(|| format!("Never printed {text:?}"))?
-    }
-
-    async fn enter(&mut self, line: &str, expect: &str) -> Result<()> {
-        self.stdin.write_all(format!("{line}\n").as_bytes()).await?;
-        self.wait_for(expect).await
-    }
-
-    async fn kill(mut self) -> Result<()> {
-        Ok(self.child.kill().await?)
-    }
-}
-
-struct Spike {
-    dir: TempDir,
-    _machine: Process,
-}
-
-impl Spike {
-    async fn start() -> Result<Self> {
-        let dir = tempfile::tempdir()?;
-        let mut machine = spawn(&dir, &["serve"])?;
-        machine.wait_for("listening").await?;
-        Ok(Self {
-            dir,
-            _machine: machine,
-        })
-    }
-
-    fn socket(&self) -> PathBuf {
-        self.dir.path().join("s")
-    }
-
-    async fn window(&self, name: &str) -> Result<Process> {
-        let mut window = spawn(&self.dir, &["window", name])?;
-        window.wait_for("draft \"\" rev 0").await?;
-        Ok(window)
-    }
-
-    async fn cli(&self, args: &[&str]) -> Result<Result<Value, CallError>> {
-        let output = command(&self.dir, args).output().await?;
-        if output.status.success() {
-            return Ok(Ok(serde_json::from_slice(&output.stdout)?));
-        }
-        let stderr = String::from_utf8(output.stderr)?;
-        let body: Value = serde_json::from_str(&stderr).context(stderr)?;
-        Ok(Err(serde_json::from_value(body["error"].clone())?))
-    }
-
-    async fn methods(&self, name: &str) -> Result<Vec<String>> {
-        let catalog = self.cli(&["remote", name, "describe"]).await??;
-        let actions = catalog["actions"].as_array().context("No actions")?;
-        Ok(actions
-            .iter()
-            .map(|a| a["method"].as_str().unwrap().into())
-            .collect())
-    }
-
-    async fn draft(&self, name: &str) -> Result<Value> {
-        Ok(self
-            .cli(&["remote", name, "call", "chat.getDraft"])
-            .await??)
-    }
-}
-
-fn command(dir: &TempDir, args: &[&str]) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_meissa-spike"));
-    command
-        .args(args)
-        .env("MEISSA_SPIKE_SOCKET", dir.path().join("s"))
-        .kill_on_drop(true);
-    command
-}
-
-fn spawn(dir: &TempDir, args: &[&str]) -> Result<Process> {
-    let mut child = command(dir, args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let stdin = child.stdin.take().unwrap();
-    let stdout = BufReader::new(child.stdout.take().unwrap()).lines();
-    Ok(Process {
-        child,
-        stdin,
-        stdout,
-    })
-}
-
-const SET: [&str; 2] = ["call", "chat.setDraft"];
+const SET: [&str; 2] = ["call", "setDraft"];
 
 #[tokio::test]
 async fn a_call_reaches_its_named_window_while_another_is_active() -> Result<()> {
@@ -153,14 +43,14 @@ async fn catalogs_differ_and_follow_live_changes() -> Result<()> {
     let spike = Spike::start().await?;
     let _phone = spike.window("phone").await?;
     let mut laptop = spike.window("laptop").await?;
-    let toggle = String::from("sidebar.toggle");
+    let toggle = String::from("toggleSidebar");
     assert!(spike.methods("laptop").await?.contains(&toggle));
     assert!(!spike.methods("phone").await?.contains(&toggle));
-    let call = ["remote", "laptop", "call", "sidebar.toggle"];
-    assert_eq!(spike.cli(&call).await??, json!({ "visible": true }));
+    let call = ["remote", "laptop", "call", "toggleSidebar"];
+    spike.cli(&call).await??;
 
     laptop
-        .enter("/off sidebar.toggle", "| chat.getDraft, chat.setDraft")
+        .enter("/off toggleSidebar", "| state, setDraft")
         .await?;
     assert!(!spike.methods("laptop").await?.contains(&toggle));
     assert_eq!(
@@ -168,9 +58,13 @@ async fn catalogs_differ_and_follow_live_changes() -> Result<()> {
         Code::UnknownAction
     );
 
-    laptop.enter("/on sidebar.toggle", "sidebar.toggle").await?;
+    laptop
+        .enter("/on toggleSidebar", "| state, setDraft, toggleSidebar")
+        .await?;
     assert!(spike.methods("laptop").await?.contains(&toggle));
-    assert_eq!(spike.cli(&call).await??, json!({ "visible": false }));
+    spike.cli(&call).await??;
+    let state = spike.cli(&["remote", "laptop", "call", "state"]).await??;
+    assert_eq!(state["sidebar"], false);
     Ok(())
 }
 
@@ -203,9 +97,9 @@ async fn closing_mid_call_reports_an_unknown_outcome_without_redirecting() -> Re
     let pinned = meissa.remote("phone").await?;
     let args = json!({ "text": "lost", "rev": 0 });
 
-    let call = pinned.call("chat.setDraft", args.clone());
+    let call = pinned.call("setDraft", args.clone());
     let close = async {
-        phone.wait_for("holding chat.setDraft").await?;
+        phone.wait_for("holding setDraft").await?;
         phone.kill().await
     };
     let (result, closed) = tokio::join!(call, close);
@@ -215,7 +109,7 @@ async fn closing_mid_call_reports_an_unknown_outcome_without_redirecting() -> Re
 
     // A new window with the same name must not inherit the old address.
     let _new_phone = spike.window("phone").await?;
-    let error = pinned.call("chat.setDraft", args).await.unwrap_err();
+    let error = pinned.call("setDraft", args).await.unwrap_err();
     assert_eq!(error.code, Code::UnknownTarget);
     assert_eq!(spike.draft("phone").await?["rev"], 0);
     Ok(())
@@ -246,15 +140,19 @@ async fn overlapping_calls_get_their_own_replies() -> Result<()> {
         meissa.remote("phone").await?,
         meissa.remote("laptop").await?,
     );
-    let slow_call = slow.call("keyboard.toggle", json!({}));
+    let slow_call = slow.send(Action::ToggleKeyboard {});
     let rest = async {
-        phone.wait_for("holding keyboard.toggle").await?;
-        let fast = fast.call("chat.getDraft", json!({})).await?;
-        phone.enter("/release", "ran keyboard.toggle").await?;
+        phone.wait_for("holding toggleKeyboard").await?;
+        let fast = fast.state().await?;
+        phone.enter("/release", "ran toggleKeyboard").await?;
         anyhow::Ok(fast)
     };
     let (slow, fast) = tokio::join!(slow_call, rest);
-    assert_eq!(slow?, json!({ "visible": true }));
-    assert_eq!(fast?, json!({ "text": "", "rev": 0 }));
+    slow?;
+    assert_eq!(fast?.sidebar, Some(false));
+    // A button in the window goes the same way.
+    phone.enter("/press toggleKeyboard", "rev 0").await?;
+    let state = meissa.remote("phone").await?.state().await?;
+    assert_eq!(state.keyboard, Some(false));
     Ok(())
 }

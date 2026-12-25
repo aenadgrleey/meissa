@@ -1,5 +1,5 @@
 //! The same client serves the CLI, an agent program and a window's own buttons.
-use crate::{Action, CallError, CallResult, Code, Frame, Target};
+use crate::{Action, CallError, CallResult, Code, Frame, Target, parse, split, window};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::{
@@ -126,6 +126,14 @@ impl Meissa {
         Ok((Self { out, pending }, incoming))
     }
 
+    /// An address saved earlier. It still names one exact window.
+    pub fn handle(&self, target: Target) -> Handle {
+        Handle {
+            meissa: self.clone(),
+            target,
+        }
+    }
+
     pub fn machine(&self) -> Handle {
         Handle {
             meissa: self.clone(),
@@ -149,14 +157,35 @@ impl Meissa {
 }
 
 impl Handle {
+    pub fn target(&self) -> &Target {
+        &self.target
+    }
+
     pub async fn describe(&self) -> CallResult {
         match &self.target {
-            Target::Machine => Ok(crate::machine::describe()),
+            Target::Machine => self.call("machine.describe", json!({})).await,
             Target::Remote(id) => {
                 let args = json!({ "remote": id });
                 self.meissa.machine().call("remotes.describe", args).await
             }
         }
+    }
+
+    pub async fn catalog(&self) -> Result<Vec<Action>> {
+        Ok(serde_json::from_value(
+            self.describe().await?["actions"].take(),
+        )?)
+    }
+
+    /// Send a window a typed action. `call` is for names known only at run time.
+    pub async fn send(&self, action: window::Action) -> Result<(), CallError> {
+        let (method, args) = split(&action);
+        self.call(&method, args).await.map(drop)
+    }
+
+    /// What this window shows now.
+    pub async fn state(&self) -> Result<window::Shared, CallError> {
+        parse(self.call("state", json!({})).await?)
     }
 
     /// Never retries. A lost reply does not prove that nothing happened.
