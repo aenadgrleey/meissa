@@ -2,20 +2,19 @@
 
 The [Machine library](../machine/README.md) implements OpenAI and text-only Claude segments and persists dialog events in SQLite. The [CLI](../cli/README.md) can resume a conversation after a restart. The [one-shot OpenAI loop](cli.md#one-shot-exec) supports local exec with per-call approval. The [direct probe](../experiments/openai-direct/README.md) tested sign-in and a synthetic tool result.
 
-Nash chose a provider-independent model, a single entry point for shell execution and one batch for all pending messages. The wider approval and sync design below remains a proposal.
+Nash chose a provider-independent model, a single entry point for shell execution and one batch for all pending messages. The wider approval design below remains a proposal.
 
 The [CLI design](cli.md) runs Shared Core and a Machine node in the `--machine` process. Each terminal Remote is a separate node. Closing the last terminal leaves Machine running.
 
 ## C4 levels 1 and 2: context and containers
 
-The user talks to Meissa. Meissa sends context to an LLM provider and runs approved commands on the user's Mac. The host owns SQLite. Each client runs in a separate process. Meissa handles Codex OAuth directly and stores ChatGPT credentials in Keychain. The same workspace supplies the Responses WebSocket and usage checks. Claude Code manages its own sign-ins. API keys come from the Machine environment. The Server, sync and Android belong to the [wider system](architecture.md) and do not participate in this milestone.
+The user talks to Meissa. Meissa sends context to an LLM provider and runs approved commands on the user's Mac. The host owns SQLite. Each client runs in a separate process. Meissa handles Codex OAuth directly and stores ChatGPT credentials in Keychain. The same workspace supplies the Responses WebSocket and usage checks. Claude Code manages its own sign-ins. API keys come from the Machine environment. The phone connection and Android belong to the [wider system](architecture.md) and do not participate in this milestone.
 
 ```mermaid
 flowchart TB
     user["User"] <-->|Terminal| tui["meissa --tui"]
     tui <-->|Unix socket| machine["meissa --machine"]
-    remote["Remote"] <-.->|Future sync| server["Server"]
-    server <-.->|Future sync| machine
+    remote["Phone Remote"] <-.->|Future direct connection| machine
     machine <-->|Read and append| db[("Local SQLite")]
     machine <-->|WebSocket| openai["OpenAI Responses API"]
     machine <-->|Stream JSON| claude["Claude Code process"]
@@ -23,7 +22,7 @@ flowchart TB
 
 ## C4 level 3: components
 
-The diagram shows today's journal reader and OpenAI tool loop alongside planned sync. The [scheduling design](dialog-scheduling.md) describes the SQLite projections.
+The diagram shows today's journal reader and OpenAI tool loop alongside the planned phone connection. The [scheduling design](dialog-scheduling.md) describes the SQLite projections.
 
 ```mermaid
 flowchart TB
@@ -36,7 +35,7 @@ flowchart TB
     subgraph machine["meissa --machine"]
         local["Client session"]
         local <-->|commands and events| store["MachineStore"]
-        sync["Sync · later"] <-.->|replicated events| store
+        sync["Subscriptions · later"] <-.->|rows down, commands up| store
         store -->|append record| journal["EventStore"]
         store -->|apply in same transaction| projections["ProjectionStore"]
         store -->|notify after commit| orchestrator["MachineOrchestrator"]
@@ -118,7 +117,7 @@ struct OpenedSegment {
 
 The CLI appends dialog commands to the log. Each switch reserves a new [DialogSegment](glossary.md#conversations) ID. The orchestrator activates it after processing earlier messages and any required summary. Claude → OpenAI → Claude creates three distinct segments, even if OpenAI receives no messages. The first Claude segment stays closed. Restarting the Machine and recovering the active segment preserves its ID.
 
-A segment can span multiple message batches and context compactions. There is no separate `Run` object, table or ID. The [sync design](architecture.md) still uses `run_started` and `run_finished` for wire records. The local experiment has no sync layer.
+A segment can span multiple message batches and context compactions. There is no separate `Run` object, table or ID.
 
 ```rust
 trait DialogSegment {
@@ -140,7 +139,7 @@ Implemented for text segments: only accepted inputs and final answers carry opaq
 
 Proposed persistence:
 
-- Each durable event carries a stable cursor. Save the projected record and the last applied cursor in one SQLite transaction. Deduplicate retries by segment ID and cursor. A cursor is independent of the server's sync order.
+- Each durable event carries a stable cursor. Save the projected record and the last applied cursor in one SQLite transaction. Deduplicate retries by segment ID and cursor. A cursor is independent of the row versions that a [Remote subscription](architecture.md#rows-down-commands-up) will use.
 - Read from one ordered source for both replay and live updates. If the adapter has separate sources, buffer live events before reading history and reconcile their overlap by stable identity. Report a gap explicitly if the adapter cannot establish continuity. Never silently skip to the live tail.
 - The native segment owns its history in Meissa. For a Claude Code session, Claude's local transcript is authoritative for what it recorded. Keep the mapping from segment ID to Claude session ID on the Machine. SQLite projects that history for Meissa. Before shipping this adapter, verify which messages, tool results and compaction events survive a restart and how live and stored identifiers correspond. Treat unrecoverable streaming deltas as display data.
 - If a command could have executed before a disconnect, reconcile its result before continuing. A missing result leaves the outcome unknown. Reopening never resends a message or executes a command.

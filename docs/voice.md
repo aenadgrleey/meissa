@@ -17,7 +17,7 @@ The user chooses when to invite the agent into the current view. An open microph
 ```text
                          Meissa agent
                 Persona, skills, dialog history
-               Memory derived from the record log
+               Memory derived from saved records
                  One Meissa tool: code(source)
                   SDK including agents.spawn
                               |
@@ -62,7 +62,7 @@ voice.state        // off | connecting | listening | thinking | speaking | muted
 voice.activeAgent  // current agent reference, if permitted
 ```
 
-An app can keep the same layout or replace some controls with voice hints. Provide an initial snapshot plus changes through the host's view API. If exposed through a database view, scope live values to the current Remote and session. A saved preference may sync. Another device opening its microphone must never make this one look or behave as if it were listening. Mini-app access to status does not include microphone samples or permission to enable capture.
+An app can keep the same layout or replace some controls with voice hints. Provide an initial snapshot plus changes through the host's view API. If exposed through a database view, scope live values to the current Remote and session. A saved preference may be shared between devices. Another device opening its microphone must never make this one look or behave as if it were listening. Mini-app access to status does not include microphone samples or permission to enable capture.
 
 ## What goes into context
 
@@ -85,7 +85,7 @@ The context manager can start small. Keep the last sent frame per session, the l
 
 The [desktop and terminal design](../remote/README.md#one-ui-description-two-renderers) derives voice context from the active desktop or terminal layout. The [thermostat](../experiments/voice/blitz-agent/src/protocol.rs) uses one layout for the GUI and the text projection. It does not need a second virtual DOM, a terminal process or screen capture. For Compose, first derive both representations from the same block state and use layout or semantics for the actual visible range. A second independent app runtime could drift from what the user sees.
 
-1. Send a full screen at connection or resync. Name items by stable domain IDs. Scope revisions by Remote and view instance. A screen revision and a record's `server_seq` have different meanings.
+1. Send a full screen at connection or resync. Name items by stable domain IDs. Scope revisions by Remote and view instance. A screen revision and a row version from Machine have different meanings.
 2. Coalesce intermediate changes while speech is busy. Diff the latest frame against the last one sent to this subscriber. Each changed ID carries its old value under `-` and new value under `+`. Addition and removal use one side each. Replace the full intent catalog even when the element diff is empty.
 3. Apply only if `from` matches the cached revision and old values match. Skipped numbers are fine when the base matches. Otherwise read a full screen. Reading UI state alone never advances the screen base. Fetch both again if they refer to incompatible revisions.
 4. Check the active view, revision, intent and arguments again at execution. Return the observed change or a stale-state error. A stale request must not silently apply to the next row. Avoid automatic retries across side effects.
@@ -125,7 +125,7 @@ The prototype used the spelling `meisa`. Production SDK names are open. The impo
 
 - The Remote owns capture, echo control, mute, local focus and transient playback. Stop sending microphone frames on mute. Barge-in clears unplayed audio. A spoken interruption does not undo an SDK effect.
 - The Machine owns execution, permissions, task routing and the dialog's run records. Keep the existing [message lifecycle](architecture.md#how-a-message-travels) and append-only corrections. A possible policy is to retain confirmed utterances and final answers with a voice source marker, excluding partial recognition, raw audio, per-frame context and pointer movement. Transcript retention and how to represent interrupted speech remain open.
-- The Server syncs records. Keep voice packets and short-lived context off the replicated log. The experiment used one local process. How to transport live data between Remote and Machine while preserving [the Server's privacy boundary](architecture.md#the-server-never-reads-user-data) is unresolved. The voice provider still receives the audio and text we deliberately send.
+- Remote and Machine will [connect directly](architecture.md#machine-and-remotes), and that connection could also carry live voice data. This is untested. Keep voice packets and short-lived context out of the journal. The experiment used one local process. The voice provider still receives the audio and text we deliberately send.
 - With the Machine asleep, normal offline taps still work. Show its status. Offer to queue a message if useful. Do not silently execute a time-sensitive "this one" against a later view.
 - Default to approved test data. Filter state before it leaves the host, including hidden fields and notification previews. A mini-app must not be able to expand its own authority by writing new intent descriptions. A trace should distinguish speech recognition, target resolution, approval, execution and acknowledgment without retaining private payloads by default.
 

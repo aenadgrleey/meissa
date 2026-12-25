@@ -2,6 +2,8 @@
 
 Background research and earlier ideas behind the [Intent](architecture.md#intent) items. Nothing here is decided. What is decided lives in [architecture.md](architecture.md). Points that later decisions replaced are marked **Superseded**.
 
+**Updated 2026-12-25.** Meissa has no data server and no PowerSync. Machine and Remote [connect directly](architecture.md#rows-down-commands-up). Mentions of PowerSync, Postgres, Sync Streams, `server_seq` and a synced log below are history.
+
 ## Contents
 
 - [Effects of `code` as state machines](#effects-of-code-as-state-machines)
@@ -91,8 +93,8 @@ OpenUI in agent messages is certain (see Intent). The notes below go further: ap
 
 **On hold.** Spaces, membership and sharing were dropped from the architecture until sharing is designed. The rest still applies to any log with views.
 
-- No own sync engine for now. We stay on PowerSync and design around its limits.
-- Multi-user sharing is a goal, which rules out one SQLite database per user on the server (Turso/libSQL). One shared Postgres with partial sync stays.
+- **Superseded.** No own sync engine for now. We stay on PowerSync and design around its limits.
+- **Superseded.** Multi-user sharing is a goal, which rules out one SQLite database per user on the server (Turso/libSQL). One shared Postgres with partial sync stays.
 
 ### Spaces (on hold)
 
@@ -238,4 +240,6 @@ See the [current proposal for mini-app actions and external agents](mini-app-cli
 - Per-device logs (Hypercore/Autobase): no conflicts by construction, sync is file replication; partial sync and iOS background sync are manual, and Autobase is JS.
 - Datalog/EAV (CozoDB): matches "facts" semantically, but models write Datalog worse than SQL and CozoDB has had no commits since December 2024.
 - UI: DivKit (mature server-driven UI for Android, iOS and web, verbose JSON for a model to write); Remote Compose (AndroidX, `1.0.0-alpha26`, interesting for home-screen widgets); MCP Apps (HTML in an iframe, the cross-host standard, WebView on mobile).
-- Own sync engine with dynamic tables: rejected. It breaks on non-additive schema changes with offline writers, conflict metadata for dynamic columns, types at the JSON boundary (int64 above 2^53, dates, decimals, blobs), compile-time ORMs (Room, SQLDelight) and static OpenUI tool specs.
+- Own sync engine with dynamic tables: rejected at first, **reversed 2026-12-25**. Most of the reasons came from several writers. Now Machine is the only writer and Remotes send commands. Schema changes with offline Remotes and types at the JSON boundary remain our problem. The original reasons: it breaks on non-additive schema changes with offline writers, conflict metadata for dynamic columns, types at the JSON boundary (int64 above 2^53, dates, decimals, blobs), compile-time ORMs (Room, SQLDelight) and static OpenUI tool specs.
+- PowerSync, looked at again on 2026-12-25. Its streams are fixed in advance, while the agent creates tables at any time. With encrypted rows it would only move data through one generic stream, and it always needs Postgres and its own service between the devices. It would still offer reading while Machine sleeps and a copy in the cloud.
+- [Corrosion](https://github.com/superfly/corrosion): Rust, SQLite, query subscriptions that resume after a break. The closest match to our protocol, but its subscriptions are tied to its internals. Useful to read. [Replicache](https://doc.replicache.dev/concepts/how-it-works) has the same handling of unsent commands.

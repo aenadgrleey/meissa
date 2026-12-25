@@ -6,27 +6,33 @@ Every item says who decided it. "Nash" means a decision Nash made. "Proposal" me
 
 ## Goal
 
-Meissa as the one AI app you live in. The Android home screen shows blocks the user builds with the agent ("what to do now", "unfinished work") instead of a chat list. Threads are answered by the agent on the user's own Machine, through sync, with the user's own subscription. Agent-written code runs only after the user approves it on the phone.
+Meissa as the one AI app you live in. The Android home screen shows blocks the user builds with the agent ("what to do now", "unfinished work") instead of a chat list. Threads are answered by the agent on the user's own Machine, over a direct connection, with the user's own subscription. Agent-written code runs only after the user approves it on the phone.
 
-See the [first local Machine milestone](machine.md) for the C4 design and acceptance demo. It explores direct provider access before sync and Android.
+See the [first local Machine milestone](machine.md) for the C4 design and acceptance demo. It explores direct provider access before the phone connection and Android.
 
 ## Done
 
 - **Machine text segments** (2026-12-21). OpenAI and Claude Code implement one segment interface. The [provider suite](../machine/provider-tests/README.md) retains the direct tests. The [CLI](../cli/README.md) uses persistent dialogs.
 
-- **Repo layout** (Nash, 2026-12-20). `contracts/`, `core/`, `machine/`, `server/` (with `supabase/` and `powersync/`), `remote/android/`, `experiments/`, `docs/`.
-- **Sync experiment closed** (Nash, 2026-12-20). PowerSync with Rust and Kotlin clients met its targets on desktop. The code, its table and its sync stream were removed. The result is in architecture, experiment 1, and the code is in git history at `9c54ae3`. `meissa-dev` now has no tables and its PowerSync instance has an empty sync config.
+- **Repo layout** (Nash, 2026-12-20). `contracts/`, `core/`, `machine/`, `server/`, `remote/android/`, `experiments/`, `docs/`.
+- **PowerSync experiment closed** (Nash, 2026-12-20). It met its targets on desktop. The plan was dropped on 2026-12-25. The code is in git history at `9c54ae3`.
+- **Query sync spike** (2026-12-25). Machine and Remotes exchange rows and commands over a local socket, offline work included. Details in [experiments/query-sync](../experiments/query-sync/README.md).
 - **One tool through ACP** (experiment, 2026-12-20). Claude Code and Codex, driven through ACP on the user's own subscription, ran zero tools other than `code` in 120 task runs. Details in [experiments/acp-one-tool](../experiments/acp-one-tool/README.md).
 
 ## Decided
 
-All by Nash on 2026-12-20, written into architecture:
+All by Nash, written into architecture.
 
-- Writing to the Server is one method, `POST /append`.
-- A finished run ends with one `answer` record with the full text, then `run_finished`. Chunks can be compacted away later.
-- `owner_id` is the sync key. The Server sets `owner_id`, `actor_kind` and `actor_id` from the token, never from the client. Each actor kind has an explicit list of record types, with no wildcards. Run records in a dialog come only from the Machine that owns it.
-- Machine presence is `machine_online` and `machine_offline` records written by the Server from a WebSocket the Machine keeps open. No heartbeat records, no timer on the phone, no mutable synced table. An interrupted run is computed from the log by `server_seq`.
-- Only the log syncs. The Server's own state (Machine public keys) stays in its tables.
+2026-12-25:
+
+- No data server. Machine and Remote connect directly. This replaces `POST /append`, `owner_id` from a token, presence records and "only the log syncs", all decided on 2026-12-20.
+- Rows go down and commands go up. A Remote subscribes to queries and shows its own commands before Machine confirms them.
+- A message written while Machine sleeps may wait until the user opens the app again.
+- Long dialogs load in parts, and the Remote tracks the holes.
+
+2026-12-20:
+
+- A finished run ends with the full answer text in one record.
 - The agent runs on the user's own subscription through the official, unmodified `claude` and `codex` binaries, the way BB and T3 Code do.
 
 ## Being tried
@@ -36,8 +42,9 @@ All by Nash on 2026-12-20, written into architecture:
 
 ## Proposals, not decided
 
-- **Auth and pairing.** The phone signs in through Supabase Auth and trades its session for a one-hour sync token at `POST /token`. A Machine pairs by showing a QR code with an Ed25519 public key; the phone confirms it, and the Machine then gets tokens by signing a challenge. The same QR step can later carry the encryption key. Details in priorities, "Auth and pairing".
-- **Run records.** `run_started` names the last message it answers (`answers_up_to`). The phone writes `run_cancel`, the Machine answers with `run_cancelled`. If the Machine loses its connection mid-run, it stops and writes `run_failed {reason: interrupted}` after it reconnects.
+- **Pairing.** The phone scans a QR code shown by Machine, and the two remember each other's keys. No account. Details in [priorities](priorities.md#pairing).
+- **Iroh** for the direct connection, with our own relay. Not tried yet.
+- **Interrupted runs.** If the phone loses the connection, the run continues on Machine and the phone catches up later.
 - **Approval waits inside `code`.** The `code` MCP server checks the code, asks the phone for approval and only then answers the tool call. The agent just sees a slow tool call. Open: MCP tool timeouts in each agent (Codex has a per-server `tool_timeout_sec`; Claude Code reads `MCP_TOOL_TIMEOUT`), and what the agent should see if the user declines or never answers.
 - **`code` runtime.** JavaScript in embedded QuickJS, where the only globals are our SDK (`db`, `records`, `http`, `bash`, `agent`). The SDK is then the complete list of effects, which makes the dry run, the trace and the runtime monitor from research possible without an OS sandbox.
 - **Check and approval, minimal version.** The code declares its access in a header (hosts, paths, record types it writes, agent sessions). The phone shows a summary built from that declaration, not written by a model. A runtime monitor stops the first SDK call outside it. An `approval` record pins `sha256(code + trigger + access)`. Only `bash` calls get a second-model review.
@@ -46,9 +53,9 @@ All by Nash on 2026-12-20, written into architecture:
 
 ## Order of work (proposal)
 
-1. `records` v2 migration in `server/`, `POST /append` and `POST /token` with actors.
-2. Machine in Rust: local copy through PowerSync, ACP client, answers in a thread with text only, `answer_chunk`, `answer`, run records, WebSocket presence.
-3. Android: thread list, a thread, sending, the answer growing, offline.
+1. The row and command protocol in Machine, first over the local socket.
+2. The same protocol to a phone over a direct connection, with pairing.
+3. Android: thread list, a thread, sending, the answer growing, offline, holes.
 4. `code` runtime with the SDK, access declaration, monitor, trace.
 5. Approval on the phone, pinned to the hash.
 6. Functions with cron and new-record triggers, a daily budget for agent sessions.
@@ -63,8 +70,9 @@ All by Nash on 2026-12-20, written into architecture:
 - The approval screen and the summary format on the phone.
 - Approval timeouts, and what happens when the phone is offline while code waits.
 - Budget numbers: agent sessions per day for functions.
-- Erasure (`redact`) and compaction: one mechanism, a deletion that reaches every device. Deferred until after the slice.
-- Encryption keys and the QR step.
+- Erasure and compaction of the journal. Deferred until after the slice.
+- Backup of Machine's data.
+- Push notifications: who sends them and what they contain.
 - Records the home blocks read and write, and how the phone renders a list block.
 - Node on the user's computer as a Machine dependency for the ACP adapters.
 - Multi-step `code` work: the experiment never ran code, so behavior after real results is unknown.

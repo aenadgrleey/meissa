@@ -41,11 +41,10 @@ Run `cargo run --locked -p meissa -- --machine` in one terminal. In another, run
 
 ## How it is built
 
-Three parts. Details in [architecture.md](docs/architecture.md).
+Two parts that talk to each other directly. Details in [architecture.md](docs/architecture.md).
 
-- **Server**: our backend with Postgres. Devices sync through it.
-- **Machine**: the agent. Runs on your own computer and uses your AI provider. You can have several.
-- **Remote**: the app you look at. Phone, tablet, desktop or terminal. Keeps every dialog on the device and works offline.
+- **Machine**: the agent. Runs on your own computer and uses your AI provider. It holds all your data. You can have several.
+- **Remote**: the app you look at. Phone, tablet, desktop or terminal. The planned phone app keeps recent and opened dialogs on the device, works offline and connects to your Machine. No server of ours stores your data.
 
 ## License
 

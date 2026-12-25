@@ -54,6 +54,6 @@ Start with the local journal reader. The Machine orchestrator and CLI host alrea
 
 The shared API can deliver records to several consumers without removing a record when one consumer reads it. Each consumer decides which records require follow-up. Machine's pending messages, switches and cancellation IDs are specific to its [scheduling rules](../docs/dialog-scheduling.md).
 
-Use the current `MachineStore` as the first backing implementation. Preserve the atomic write of a result, private data and cancellation feedback. Keep migrations and provider-specific writes in place during extraction. Only Machine needs the dispatch lock and task handles. Test two independent readers, a coalesced wake, a write during paging and restart from a committed position. A future sync adapter must distinguish imported history from commands eligible for execution.
+Use the current `MachineStore` as the first backing implementation. Preserve the atomic write of a result, private data and cancellation feedback. Keep migrations and provider-specific writes in place during extraction. Only Machine needs the dispatch lock and task handles. Test two independent readers, a coalesced wake, a write during paging and restart from a committed position. The planned [row and command protocol](../docs/architecture.md#rows-down-commands-up) for phones sits beside this event delivery.
 
-The first extraction requires no shared projection schema, client framework or runtime for user code. The choice of language bindings and sync transport remains open.
+The first extraction requires no shared projection schema, client framework or runtime for user code. The choice of language bindings remains open.

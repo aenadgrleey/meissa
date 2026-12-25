@@ -15,7 +15,7 @@ A button, an approved automation, a voice script and an external CLI request can
 | Headless | The app and its data on a running Machine | Append a meal, compute the daily total or watch entries change with every view closed. |
 | Interactive | One live view on a specific Remote | Highlight a selected meal, open its editor or follow the user's focus while they speak. |
 
-Headless handlers take explicit IDs and values. They can run without rendering a view or starting a voice session. They read permitted projections of the record log and append records for durable changes. A later view reflects the same records. Interactive handlers use the target Remote's layout, selection and view revision. They fail if that view closes. Never redirect a request to whichever device is active next.
+Headless handlers take explicit IDs and values. They can run without rendering a view or starting a voice session. They read permitted tables and change them through commands that Machine runs. A later view reflects the same rows. Interactive handlers use the target Remote's layout, selection and view revision. They fail if that view closes. Never redirect a request to whichever device is active next.
 
 ## What an external agent sees
 
@@ -38,7 +38,7 @@ meissa apps watch nutrition --view phone-7/view-3 --jsonl
 meissa apps invoke nutrition highlightMeal --view phone-7/view-3 --rev 12 --meal-id m42 --json
 ```
 
-Each watch starts with a snapshot and streams changes as JSON Lines. An interactive snapshot includes visible items, attention when available and current intents. The SDK can expose additional filtered UI state on request. Follow the [revision protocol](voice.md#revision-protocol) for missed updates. Validate the live view, revision and availability at execution. On a conflict, return a fresh snapshot or instructions to read it again. A view revision is local to that view and distinct from the log's ordering.
+Each watch starts with a snapshot and streams changes as JSON Lines. An interactive snapshot includes visible items, attention when available and current intents. The SDK can expose additional filtered UI state on request. Follow the [revision protocol](voice.md#revision-protocol) for missed updates. Validate the live view, revision and availability at execution. On a conflict, return a fresh snapshot or instructions to read it again. A view revision is local to that view and distinct from Machine's row versions.
 
 ## Where to enforce the rules
 

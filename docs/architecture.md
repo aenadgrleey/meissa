@@ -1,134 +1,136 @@
 # Meissa architecture
 
-Status: working proposal. The [Machine library](../machine/README.md) supports local text segments. The [interactive app](../remote/README.md) connects to Machine over a Unix socket. Server sync and graphical rendering are planned. For now this file covers only user dialogs with the agent: who takes part, where the data lives, and how it syncs. Experiments and longer-term intent are at the end.
+Status: working proposal. The [Machine library](../machine/README.md) supports local text segments. The [interactive app](../remote/README.md) connects to Machine over a Unix socket. A direct connection between devices and graphical rendering are planned. For now this file covers only user dialogs with the agent: who takes part, where the data lives, and how it syncs. Experiments and longer-term intent are at the end.
 
 Terms are in [glossary.md](glossary.md).
 
-See the [first local Machine milestone](machine.md) for the C4 design and acceptance demo. It explores direct provider access before sync and Android.
+See the [first local Machine milestone](machine.md) for the C4 design and acceptance demo. It explores direct provider access before the phone connection and Android.
 
-## Server and client nodes
+## Machine and Remotes
 
-Each running client is a [node](glossary.md#parts-of-the-system). Machine executes commands for dialogs it owns. Remotes build their own projections of [published events](../contracts/remote/README.md) and can submit commands. Multiple nodes on a device share local storage and sync through [Shared Core](../core/README.md). The Server relays authorized records between devices.
+**There is no data server.** Decided 2026-12-25. Machine holds the user's data and a Remote connects to it directly. This replaces the earlier plan with Postgres, PowerSync, `POST /append` and Supabase Auth.
 
-The first desktop deployment groups two responsibilities in one process. The host starts Shared Core and a Machine node. A second TUI adds a node without adding another database, sync connection or dispatcher.
+Each running client is a [node](glossary.md#parts-of-the-system). Machine executes commands for the dialogs it owns. A Remote receives rows from Machine and sends commands back. Several nodes on one computer share local storage through [Shared Core](../core/README.md).
+
+The first desktop deployment groups two responsibilities in one process. The host starts Shared Core and a Machine node. A second TUI adds a node without adding another database or dispatcher.
 
 ```mermaid
 C4Container
   Person(user, "User")
-  Container(phone, "Phone Remote", "Kotlin, Compose, SQLite", "Node with a local copy of authorized data")
+  Container(phone, "Phone Remote", "Kotlin, Compose, SQLite", "Node with a copy of the rows it subscribed to")
   Container(local, "Local Remote", "TUI or headless process", "One node per client instance")
   Container(host, "meissa --machine", "Rust, SQLite", "Shared Core and one Machine node")
-  Container_Ext(server, "Server", "Postgres and PowerSync", "Sync hub")
-  Container_Ext(auth, "Login", "Supabase Auth for now", "Issues the JWT")
+  Container_Ext(relay, "Relay", "Iroh, proposed", "Helps devices find each other, forwards encrypted traffic, stores nothing")
   System_Ext(llm, "LLM provider", "Model inference")
 
   Rel(user, phone, "Uses")
   Rel(user, local, "Uses")
-  Rel(phone, server, "Sync", "Server API and PowerSync")
+  Rel(phone, host, "Commands up, rows down", "Direct encrypted connection")
+  Rel(phone, relay, "When no direct path exists")
+  Rel(relay, host, "Forwards")
   Rel(local, host, "MeissaClient", "Unix domain socket")
-  Rel(host, server, "Sync", "Server API and PowerSync")
-  Rel(phone, auth, "Sign in")
   Rel(host, llm, "Submits eligible work", "Provider adapter")
 ```
 
-The [default socket](cli.md#local-startup) selects a local store. The dialog's stable `MachineId` selects its executor. A terminal on a laptop can write to a dialog owned by a home computer. The laptop records the command locally. Once sync is available, the home Machine receives the command through its own journal. Only that Machine may run it.
-
-Signing in plus receiving the key is pairing. A new Remote logs in as the same user, gets the key from a device that has it, and receives the same dialogs.
+The [default socket](cli.md#local-startup) selects a local store. The dialog's stable `MachineId` selects its executor, and only that Machine may run a command for it. A user with several Machines connects a Remote to each of them. How a terminal on one computer reaches a Machine on another is not designed yet.
 
 ## Shared Core and stateful clients
 
-[Shared Core](../core/README.md) will deliver authorized events and track an independent position for each consumer. A stateful client builds and owns its projections. Two clients can read the same message and derive different state, even on the same computer. Effects stay local to the client that selected them. Only the owner Machine can execute a dialog command.
+This section describes the clients that run today over the local socket. [Shared Core](../core/README.md) delivers authorized events and tracks an independent position for each consumer. A stateful client builds and owns its projections. The [planned protocol](#rows-down-commands-up) sends rows of Machine's projections instead, so a phone needs no reducer of its own. Effects stay local to the client that selected them. Only the owner Machine can execute a dialog command.
 
 The [Machine implementation](dialog-scheduling.md) projects pending work and uses pure functions to select effects. A Remote can project a timeline, add local selection state, render it and decide whether to notify the user. A custom client can use a different architecture. The terminal and both programmatic modes share a socket client. Projection storage and execution stay with each client.
 
 ## Stack
 
-- **Rust** for the Machine and the Server.
-- **Kotlin and Compose** for the Android Remote. The PowerSync Kotlin SDK owns the device SQLite. Whether shared logic reaches the phone as Rust through UniFFI or as shared SQL is open, see [priorities.md](priorities.md).
+- **Rust** for the Machine.
+- **Kotlin and Compose** for the Android Remote. The device has its own SQLite. Whether the sync client reaches the phone as Rust through UniFFI or is written again in Kotlin is open, see [priorities.md](priorities.md).
 - **Swift and SwiftUI** for iOS, later. Whether KMP keeps a role once shared logic lives in Rust is open.
 - **JSON Schema** is the source format for record types. Whether code is generated from it is open, see [priorities.md](priorities.md).
-- **PowerSync** for sync, Postgres on the Server.
+- **SQLite** on Machine and on every Remote with a local store.
+- **[Iroh](https://docs.iroh.computer/concepts/relays)** for the direct connection. Proposed, not tried yet. It has a relay we can host ourselves.
 
 ## Decided rules
 
-**Remotes only add.** A Remote never edits anything in place. It only writes new records, such as a message. A Remote with a local store can show the record immediately and sync when the network returns. The first terminal Remote requires a running local host even when offline.
+**A Remote only sends commands.** Machine is the only writer of shared data. A Remote with a local store saves a command, shows its expected result at once and sends it when Machine is reachable. The first terminal Remote requires a running local host even when offline.
+
+**Both sides must be online at the same time.** If Machine sleeps, a command waits on the phone. Android and iOS may not let the app send it in the background, so it can wait until the user opens the app again. Nash accepted this in exchange for having no data server.
 
 **The Machine is almost always on.** It runs on your own computer, because a personal agent works with your own files and tools instead of a copy of them. When the computer sleeps, the Machine is unavailable and its dialogs wait. Keeping it available is the user's choice, not something we hide.
 
-**Each dialog belongs to one Machine.** The dialog stores its `machine_id`, and only that Machine answers. Machines are not interchangeable (a laptop and a home server have different files and tools), and one owner means two Machines never race for the same message. If the owner is off, new messages wait and the Remote says so. Moving a dialog to another Machine is left for later.
+**Each dialog belongs to one Machine.** The dialog stores its `machine_id`, and only that Machine answers. Machines are not interchangeable (a laptop and a home server have different files and tools), and one owner means two Machines never race for the same message. If the owner is off, new messages wait on the Remote, which says so. Moving a dialog to another Machine is left for later.
 
 **Segment ownership.** Decided 2026-12-21. The [DialogSegment contract](machine.md#dialog-segment-contract) exposes one stream for replay and live events. A run is the interval between lifecycle events within a segment. It has no separate identity.
 
-**Dialog events are append-only.** The [event contract](../contracts/README.md) distinguishes durable records from live updates. A local sequence orders reads on one device. Each reader advances independently.
+**Dialog events are append-only.** They form Machine's local journal and are not copied to other devices. The [event contract](../contracts/README.md) distinguishes durable records from live updates. A local sequence orders reads on one device. Each reader advances independently.
 
-**The committed answer is authoritative.** `AnswerDelta` is ephemeral. The executor commits the full `Answer` and any private checkpoint together. Local subscribers can show live text. How to show an in-flight answer on another device is open. The earlier synchronized chunk proposal is historical.
+**The committed answer is authoritative.** `AnswerDelta` is ephemeral. The executor commits the full `Answer` and any private checkpoint together. Local subscribers can show live text. How to show an in-flight answer on another device is open: sending the whole text on every change costs too much, see [sync](#rows-down-commands-up).
 
-**Owner and actor come from the token.** Decided 2026-12-20. `owner_id` is the sync key, `author_id` stays for attribution. The Server sets `owner_id`, `actor_kind` (`remote`, `machine` or `server`) and `actor_id` from the token on every write and never takes them from the client. Each actor kind has an explicit list of record types it may write, with no wildcards such as `run_*`. Records of a run in a dialog may be written only by the Machine that owns the dialog.
+**Machine decides who the caller is.** Identity comes from the authenticated connection and never from the contents of a command. Only the Machine that owns a dialog writes the records of its runs.
 
-**Machine presence is events in the log.** Decided 2026-12-20. The Machine keeps one WebSocket open to the Server. The Server appends `machine_online` and `machine_offline` (reason `closed` or `timeout`) with `actor_kind = server` when that connection changes state, with a short delay so a flapping network does not flood the log. No heartbeat records, no timer on the Remote, and no mutable synced table for status, so the rule that sync moves only log records holds. PowerSync knows when clients connect, but only shows it in its dashboard logs, with no API or webhook, so it cannot be the source.
+**Presence is the connection.** A Remote knows that Machine is reachable because it is connected. There are no presence records and no heartbeat table.
 
 **The agent runs on the user's own subscription, through the official binaries.** Decided 2026-12-20. The Machine starts the user's installed, unmodified `claude` or `codex` under the user's own login, the way BB and T3 Code do. It never reads, stores or forwards their tokens. Anthropic's terms allow an end user to sign in to the unmodified Claude Code binary with their own subscription. A product that offers Claude login, or routes requests through subscription credentials on behalf of users, is not allowed, and distributing Meissa as a product needs a fresh look at both providers' terms.
 
 **The Machine talks to agents through ACP.** Being tested, not yet decided: the Machine is an ACP client, and Claude Code and Codex come in through their ACP adapters (`claude-agent-acp`, `codex-acp`), which drive the official binaries. The `code` tool is an MCP server the Machine passes to each session. Experiment `experiments/acp-one-tool/` showed that both agents can be limited to `code` alone. Cost: Node on the Machine's computer for the adapters.
 
-**Only the log syncs.** Decided 2026-12-20. What the Server needs for itself, such as Machine public keys for checking tokens, lives in its own tables that are never synced. Facts users should see, such as a Machine being paired, go into the log as records.
-
 ## How a message travels
 
-The following cross-device path is planned. A local TUI can use the same journal without a network round trip.
+The following path from a phone is planned. A local TUI can use the same journal without a network round trip.
 
-1. The phone Remote appends a `Message` to its local store and displays it.
-2. The sync adapter uploads the command through `POST /append`. PowerSync delivers authorized records to the computer hosting the owner Machine.
-3. The owner Machine processes the journal change. It records `AnswerStarted` before submission and commits an `Answer` on success. Other nodes can observe the dialog independently.
-4. The sync adapter publishes the permitted outcome through the Server. The phone displays it from its own store. Private provider data stays on the owner computer.
-
-The Remote never opens a direct network connection to the owner Machine. Any provider WebSocket or proposed presence connection serves a different purpose.
+1. The phone saves the message as a command in its own SQLite and displays it as unsent.
+2. When it reaches Machine, it sends the command with its ID. Machine runs each ID once, so sending twice is harmless.
+3. Machine commits the message, and the batch that confirms the command also carries the new row. The phone replaces its expected result with that row in one transaction.
+4. Machine records `AnswerStarted` before calling the provider and commits an `Answer` on success. Every connected Remote subscribed to the dialog receives the changed rows. Private provider data stays on Machine.
 
 ## Where data lives
 
-Only the log is synced. What the Remote shows, like the dialog list, a dialog's messages and search, is built from the log on each device and is never synced.
+Machine holds everything. A Remote holds the part it subscribed to and the commands it has not delivered yet.
 
 ```mermaid
 C4Component
-  Container_Boundary(server, "Server") {
-    ComponentDb(slog, "Log", "Postgres", "Dialogs, messages, runs")
-    Component(append, "POST /append", "Server API", "Sets owner and actor from the token, checks the type, skips records it already has")
-  }
   Container_Boundary(machine, "Computer running Shared Core and Machine") {
-    ComponentDb(mlog, "Log", "SQLite, synced", "The user's records")
-    ComponentDb(mviews, "Machine projections", "Local", "Active segment, pending work, provider pauses")
-    Component(agent, "Agent", "Rust", "Reads views, appends answers")
+    ComponentDb(mlog, "Journal", "SQLite, local", "Durable dialog events")
+    ComponentDb(mviews, "Tables", "SQLite, local", "Dialogs, messages, mini-app data, counters")
+    Component(agent, "Agent", "Rust", "Reads tables, commits answers")
+    Component(subs, "Subscriptions", "Rust, planned", "Sends each Remote what changed in its queries")
   }
-  Container_Boundary(remote, "Remote copy (phone)") {
-    ComponentDb(rlog, "Log", "SQLite, synced", "Authorized records")
-    ComponentDb(rviews, "Remote projections", "Local", "Timeline, unread counts, search")
+  Container_Boundary(remote, "Remote (phone)") {
+    ComponentDb(rrows, "Rows", "SQLite", "Results of its subscriptions, with their version")
+    ComponentDb(rcmds, "Unsent commands", "SQLite", "Applied on top of rows when reading")
   }
 
   Rel(agent, mviews, "Reads")
   Rel(agent, mlog, "Appends")
   Rel(mlog, mviews, "Builds")
-  Rel(rlog, rviews, "Builds")
-  Rel(mlog, append, "Appends")
-  Rel(rlog, append, "Appends")
-  Rel(append, slog, "Inserts")
-  Rel(slog, mlog, "Syncs")
-  Rel(slog, rlog, "Syncs")
+  Rel(mviews, subs, "Changed rows")
+  Rel(subs, rrows, "Rows down")
+  Rel(rcmds, mlog, "Commands up")
 ```
 
-A record has `id` (UUIDv7, made on the device), `author_id`, `type`, `data` (JSON) and `created_at`. A message is a record of type `message`. There is no separate chat table.
+The history has no second copy. If Machine's disk dies, everything the phones do not hold is lost, so a backup is needed before anyone relies on Meissa. It is not designed yet.
 
-Records reach each device in a different order, and an offline phone can upload an old message late. Each client defines how its projections incorporate late records. Replicas of the same projection over the same authorized records must converge regardless of delivery order. How the agent treats a late message (one written before its last answer) is open.
+## Rows down, commands up
 
-## Sync today and later
+Decided 2026-12-25 as the direction. The [query sync spike](../experiments/query-sync/README.md) runs it over a local Unix socket. Nothing of it is in Machine yet, and it has not run on a phone, over a network or with encryption.
 
-PowerSync is planned for the first sync integration. The [draft Remote stream](../server/powersync/remote.example.yaml) selects durable events by type and recipient. The [Remote contract](../contracts/remote/README.md) proposes how different client versions read them. The publication table and stream are not deployed.
+- **A Remote subscribes to a query**, for example the last 50 messages of a dialog. Machine sends the rows, then only what changed. One batch moves every subscribed query to the same version in one transaction, so related data never comes from different moments.
+- **After a break** the Remote names the version it has and gets the difference. If it is too far behind, it gets a fresh result.
+- **Commands work offline.** A read applies unsent commands on top of the rows. A command can check that the data has not changed since. If it has, Machine refuses the command with a reason. An action with arbitrary code waits for Machine, and its result is not predicted.
+- **Mini-apps need no code on the Remote.** Their tables are copied whole, and their actions are descriptions both sides can run.
+- **Long lists load in parts.** The Remote remembers which stretches of a dialog it has. Whatever lies between them is a hole that the screen shows and can fill. A closed dialog stays on the device and opens offline.
+- **Search and totals run on Machine**, because a Remote does not hold all the data. A search is a query with a limit. A counter is an ordinary row that Machine updates in the same transaction as the data it counts. Without a connection, search covers only what is loaded, and the screen says so.
+- **The protocol does not carry SQL.** Rows, versions and queries travel as data, so the database can change later.
 
-- Nodes access the local store through MeissaClient. Only the sync adapter interacts with PowerSync.
-- PowerSync moves only log records. They are append-only with ids made on the device, so any other transport can deliver them.
-- Nothing PowerSync specific (bucket names, stream parameters, its client schema) shows up in record types, views or queries.
-- The Server numbers records in the order they arrive. PowerSync does not need this number. Our own sync later will: "send me the records after number N".
-- Writing is one Server API method, `POST /append` (name decided 2026-12-20): insert the records, skip any whose id already exists. Sending twice is harmless.
-- Cleanup is our policy, not a timer. The user's own data is always subscribed, so PowerSync never deletes it by age.
+Proposed limits, not confirmed: a query without a limit is allowed only on a table with a maximum size, about 20 MB for a mini-app. Long tool output is cut and loaded on request.
+
+Open:
+
+- Changing a table while a phone holds commands written for the old one. Proposed: refuse them with a reason.
+- Totals that both sides compute, without counting a change twice.
+- A channel for an answer that is still growing. In the spike a 2 KB answer sent in 200 pieces cost 230 KB.
+- Access rules. In the spike any Remote can read any table.
+
+State that belongs to one window, such as a draft or an open panel, stays in that window. The [state sync spike](../experiments/state-sync/README.md) compares ways to show it to an agent.
 
 ## Repository layout
 
@@ -136,11 +138,10 @@ PowerSync is planned for the first sync integration. The [draft Remote stream](.
 contracts/
   remote/         Events visible to Remotes and compatibility proposal
   records/        Planned JSON Schema of record types
-  server-api/     OpenAPI of the Server
 cli/              Local host, interactive terminal and JSON Lines clients
 core/             Shared client operations and socket protocol
 machine/          Rust, the agent
-server/           Rust backend, supabase/, powersync/
+server/           Unused config of the earlier sync plan
 remote/
   android/        Kotlin, Compose
   interactive/    Optional Rust interaction logic for desktop and terminal
@@ -152,33 +153,38 @@ Every boundary between parts has a contract in `contracts/`. Whether code is gen
 
 Desktop and terminal will share [one set of Dioxus components](../remote/README.md#one-ui-description-two-renderers). Each renderer lays out its own view. The current TUI uses a temporary line-oriented terminal.
 
-## The Server never reads user data
+## Nobody in between reads user data
 
-Decided. `data` is encrypted on the device with a key only the user's devices have, and the Server stores ciphertext. Whoever needs to read data holds the key: the user's Machines and Remotes, or a hosted Machine if the user chooses one.
+Decided. Data travels encrypted between the user's own devices, and no service stores it. A relay sees which devices talk and how much, but not what they say.
 
 What follows from it:
 
-- The Server checks only plain metadata on append: `id`, `owner_id`, author, actor kind, `type`, `created_at`. It cannot validate the contents.
-- Sync can filter only on those plain columns.
-- Erasure on the Server means deleting ciphertext, which it can do without reading it.
-- Forks can use our Server safely. It sees nothing, so any client that speaks the Server contract can connect.
-- Signing in is no longer enough to pair a device: a new device also needs the key. Key transfer is open, see [priorities.md](priorities.md).
+- Pairing means the two devices learn each other's keys. Proposed: the phone scans a QR code shown by Machine. No account is needed. See [priorities.md](priorities.md#pairing).
+- Erasing data means deleting it on Machine. Connected Remotes remove their rows, and an offline one does so when it returns.
+- Push notifications still need a small service that sends them. It should carry no message text.
+- Forks do not depend on a server of ours. They can use their own relay.
 
-The prototype still stores plaintext. Encryption comes before anyone else uses Meissa.
+Data on disk is not encrypted by Meissa.
 
 ## Risks
 
-- An append-only log has no way to erase. Being designed now, see [priorities.md](priorities.md).
-- The PowerSync Rust SDK is beta, and the Machine depends on it for its copy. If it breaks, the fallback is our own sync for the Machine, not Postgres access.
+- One copy of the data until there is a backup.
+- An append-only journal has no way to erase yet, see [priorities.md](priorities.md#erasing-data).
+- A sleeping Machine cannot answer. Old dialogs that are not on the phone do not open.
+- Direct connections from mobile networks are untested. If too many go through the relay, its cost and delay matter.
+- Mobile systems suspend the app, so reconnecting has to be fast and reliable.
+
+If reading fresh data while Machine sleeps turns out to be necessary, a service that stores encrypted commands and rows can be added behind the same protocol.
 
 ## Experiments
 
-Each one has a pass condition written before it starts.
+Next is the same protocol between a phone and Machine over Iroh. It should measure how often a direct path works from a mobile network, the time to reconnect and the delivery delay.
 
-1. **A dialog end to end.** A phone and a Machine on `meissa-dev`. Pass: a message shows up on the other device within one second at p95, 200 offline messages sync with no duplicates, nothing is deleted after a day offline, and the first deploy reaches the database.
-   Confirmed on desktop. First run (two desktop clients, Rust SDK and Kotlin SDK, through an axum stand-in for the Server API): p50 about 205 ms, p95 243 to 342 ms in three of four runs, one run with a 5.7 s stall of unknown cause. Offline test passed in both directions. PowerSync Cloud reached the IPv6-only database host. Not yet checked: a day offline, a real phone. The code was removed after the run, along with its table and sync stream on `meissa-dev`. It is in git history at commit `9c54ae3`, `experiments/sync/`.
+Finished:
+
+1. **[Query sync](../experiments/query-sync/README.md).** One Machine and several Remotes over a real Unix socket, with random breaks, restarts and offline work. Data stayed consistent in 800 random stories.
 2. **Same-computer attach.** Two terminal nodes connect to Shared Core through the default socket. The [CLI process test](../cli/tests/processes.rs) verifies that when one disconnects mid-answer, the other receives the result.
-3. **Machine on the Rust SDK.** The Machine keeps its copy with the PowerSync Rust SDK. Pass: one run reads the dialog from the local copy, writes the answer, and the answer shows up on a Remote.
+3. **PowerSync, superseded.** Two desktop clients synced through PowerSync Cloud with p50 of about 205 ms. The code is in git history at commit `9c54ae3`, `experiments/sync/`.
 
 ### Voice experiments
 

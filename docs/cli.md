@@ -55,7 +55,7 @@ Shared Core serves authorized operations. Machine owns execution, provider acces
 
 Closing a TUI releases its subscriptions. It leaves the host and other clients running. Only an explicit cancellation targets work. The host runs in the foreground without a prompt, ignores stdin EOF and reports diagnostics on stderr. On a stop signal, stop accepting work, drain eligible work and preserve blocked or uncertain attempts for recovery.
 
-Unix sockets connect local processes. Cross-device delivery belongs to the planned [sync path](architecture.md#how-a-message-travels). A phone uses its own local store. Neither the phone nor the Server needs to connect to `default.sock`.
+Unix sockets connect local processes. A phone will use its own local store and a planned [direct connection](architecture.md#how-a-message-travels) to Machine. It does not connect to `default.sock`.
 
 ## Programmatic clients
 
