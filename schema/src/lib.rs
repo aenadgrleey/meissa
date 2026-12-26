@@ -24,7 +24,8 @@ pub struct Table {
     /// The name of one row in code.
     pub row: String,
     pub load: Load,
-    pub order: Spanned<Name>,
+    /// How a table that is loaded whole is sorted. Parts have an order of their own.
+    pub order: Option<Spanned<Name>>,
     pub columns: IndexMap<Name, Spanned<Type>>,
     #[serde(default)]
     pub private: IndexMap<Name, Spanned<Type>>,
@@ -36,6 +37,9 @@ pub struct Table {
 pub enum Load {
     /// All of them, so there are no holes.
     Whole,
+    /// Pages of the rows with the same value in this column. Such a table also
+    /// has `place` and `seq`, which say where a row stands.
+    PartsBy(Spanned<Name>),
 }
 
 #[derive(Debug, Deserialize)]
@@ -108,11 +112,18 @@ impl TryFrom<String> for Call {
 }
 
 #[derive(Clone, Debug, Deserialize)]
-#[serde(try_from = "String")]
+#[serde(try_from = "Written")]
 pub struct Type {
     pub kind: Kind,
     /// Written with a question mark.
     pub optional: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Written {
+    Name(String),
+    OneOf(Vec<String>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -124,18 +135,36 @@ pub enum Kind {
     Event,
     /// `table.id`
     Row(String),
+    /// One of these words.
+    OneOf(Vec<Name>),
+    /// A type written in Rust, stored as JSON.
+    Rust(String),
 }
 
-impl TryFrom<String> for Type {
+impl TryFrom<Written> for Type {
     type Error = String;
 
-    fn try_from(text: String) -> Result<Self, String> {
+    fn try_from(written: Written) -> Result<Self, String> {
+        let text = match written {
+            Written::Name(text) => text,
+            Written::OneOf(words) => {
+                let words = words.into_iter().map(Name::try_from);
+                return Ok(Self {
+                    kind: Kind::OneOf(words.collect::<Result<_, _>>()?),
+                    optional: false,
+                });
+            }
+        };
         let bare = text.strip_suffix('?');
         let kind = match bare.unwrap_or(&text) {
             "id" => Kind::Id,
             "text" => Kind::Text,
             "bool" => Kind::Bool,
             "event" => Kind::Event,
+            other if other.starts_with(|c: char| c.is_ascii_uppercase()) => {
+                syn::parse_str::<syn::Ident>(other).map_err(|_| "not a type name")?;
+                Kind::Rust(other.into())
+            }
             other => match other.strip_suffix(".id") {
                 Some(table) => Kind::Row(table.into()),
                 None => {
@@ -169,8 +198,21 @@ impl Schema {
             if id.is_none_or(|t| t.value.kind != Kind::Id || t.value.optional) {
                 return Err(format!("table `{}` needs a column `id: id`", name.0));
             }
-            if !table.columns.contains_key(&table.order.value) {
-                return Err(at(&table.order, "no such column to order by"));
+            let mut taken = vec!["version"];
+            match (&table.load, &table.order) {
+                (Load::Whole, Some(order)) if table.columns.contains_key(&order.value) => {}
+                (Load::Whole, Some(order)) => return Err(at(order, "no such column to order by")),
+                (Load::Whole, None) => return Err(format!("table `{}` needs an `order`", name.0)),
+                (Load::PartsBy(_), Some(order)) => {
+                    return Err(at(order, "parts are ordered by `place` and `seq`"));
+                }
+                (Load::PartsBy(by), None) => {
+                    let ty = table.columns.get(&by.value).map(|ty| &ty.value);
+                    if !ty.is_some_and(|ty| matches!(ty.kind, Kind::Row(_)) && !ty.optional) {
+                        return Err(at(by, "parts need a column with a `TABLE.id`"));
+                    }
+                    taken.extend(["place", "seq", "key"]);
+                }
             }
             for (column, ty) in &table.private {
                 if table.columns.contains_key(column) {
@@ -178,8 +220,8 @@ impl Schema {
                 }
             }
             for (column, ty) in table.columns.iter().chain(&table.private) {
-                if column.0 == "version" {
-                    return Err(at(ty, "every table already has a `version`"));
+                if taken.contains(&column.0.as_str()) {
+                    return Err(at(ty, &format!("`{}` is added by itself", column.0)));
                 }
                 self.check_type(ty)?;
             }
@@ -191,6 +233,9 @@ impl Schema {
                 return Err(at(&event.call, "another event has this call"));
             }
             for ty in event.fields.values() {
+                if matches!(ty.value.kind, Kind::OneOf(_) | Kind::Rust(_)) {
+                    return Err(at(ty, "only columns can have this type so far"));
+                }
                 self.check_type(ty)?;
             }
         }

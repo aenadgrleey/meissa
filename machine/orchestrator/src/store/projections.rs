@@ -1,6 +1,6 @@
 //! Readable tables derived from the journal: dialogs, their messages and
 //! provider pauses. Only the reducer writes them, together with the event.
-use super::{EventStore, profiles, reducer};
+use super::{EventStore, profiles, reducer, schema};
 use crate::{
     DialogId, Event, EventId, ProviderAvailability,
     dialog::{Command, Dialog, Mark, Pending},
@@ -10,7 +10,7 @@ use dialog_segment::Message;
 use rusqlite::{Connection, Row, Transaction, params};
 
 // Bump when these tables or the reducer change. They are rebuilt from the journal.
-pub(super) const VERSION: i64 = 4;
+pub(super) const VERSION: i64 = 5;
 const TABLES: [&str; 7] = [
     "messages",
     "cancels",
@@ -21,22 +21,7 @@ const TABLES: [&str; 7] = [
     "provider_pauses",
 ];
 const SCHEMA: &str = "
-    CREATE TABLE messages (
-        seq INTEGER PRIMARY KEY REFERENCES events(seq), dialog TEXT NOT NULL REFERENCES dialogs(id),
-        version INTEGER NOT NULL,
-        -- Its position in the dialog, see rows::Key.
-        place INTEGER NOT NULL,
-        id TEXT NOT NULL,
-        kind TEXT NOT NULL CHECK(kind IN ('message','answer','switch','notice')),
-        status TEXT NOT NULL CHECK(status IN ('waiting','working','done','cancelled')),
-        text TEXT,
-        -- The answer that closed a message. An answer points to itself.
-        answer INTEGER REFERENCES events(seq),
-        -- The segment that answered, or the segment to switch to.
-        segment TEXT,
-        notice TEXT);
-    CREATE INDEX message_places ON messages(dialog,place,seq);
-    CREATE INDEX message_versions ON messages(dialog,version);
+    -- What the scheduler looks for.
     CREATE INDEX message_status ON messages(dialog,status,seq);
     CREATE INDEX open_messages ON messages(dialog,seq) WHERE status IN ('waiting','working');
     -- Cancel requests without a result.
@@ -88,7 +73,8 @@ impl ProjectionStore {
         for table in TABLES {
             tx.execute_batch(&format!("DROP TABLE IF EXISTS {table}"))?;
         }
-        tx.execute_batch(super::schema::DIALOGS)?;
+        tx.execute_batch(schema::DIALOGS)?;
+        tx.execute_batch(schema::MESSAGES)?;
         tx.execute_batch(SCHEMA)?;
         let mut through = 0;
         loop {

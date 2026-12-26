@@ -83,13 +83,16 @@ async fn setup(client: &MeissaClient, binary: impl Into<PathBuf>, home: &Path) -
     actor.create_dialog("writer").await
 }
 
-fn texts(messages: &Rows<MessageRow>) -> Vec<String> {
+fn texts(messages: &Rows<Message>) -> Vec<String> {
     let rows = messages.rows.iter();
-    rows.map(|row| match &row.body {
-        Body::Message(text) => format!("{text} ({:?})", row.status),
-        Body::Answer(text) => format!("= {text} ({:?})", row.status),
-        Body::Agent(segment) => format!("agent {}", segment.agent),
-        Body::Notice(notice) => format!("{notice:?}"),
+    rows.map(|row| {
+        let text = row.text.as_deref().unwrap_or_default();
+        match row.kind {
+            MessageKind::Message => format!("{text} ({:?})", row.status),
+            MessageKind::Answer => format!("= {text} ({:?})", row.status),
+            MessageKind::Switch => format!("agent {}", row.agent.as_ref().unwrap()),
+            MessageKind::Notice => format!("{:?}", row.notice.as_ref().unwrap()),
+        }
     })
     .collect()
 }

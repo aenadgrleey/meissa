@@ -3,7 +3,7 @@
 use anyhow::{Result, ensure};
 use dialog_events::{
     DialogId,
-    rows::{Batch, Dialog, Held, Key, Known, MessageRow, Stretch},
+    rows::{Batch, Dialog, Held, Key, Known, Message, Stretch},
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{collections::HashSet, fs::File, os::unix::fs::OpenOptionsExt, path::Path};
@@ -29,14 +29,14 @@ const SCHEMA: &str = "
 #[derive(Debug, PartialEq)]
 pub struct Piece {
     pub stretch: Stretch,
-    pub rows: Vec<MessageRow>,
+    pub rows: Vec<Message>,
 }
 
 /// The newest loaded part of a dialog, cut to the requested number of rows.
 #[derive(Debug, Default)]
 pub struct Newest {
     /// In reading order.
-    pub rows: Vec<MessageRow>,
+    pub rows: Vec<Message>,
     /// More rows of this part are stored here.
     pub more: bool,
     /// The part ends here, and what comes before it is not loaded.
@@ -213,7 +213,7 @@ impl Store {
                 |r| r.get::<_, String>(0),
             )?
             .map(|row| Ok(serde_json::from_str(&row?)?))
-            .collect::<Result<Vec<MessageRow>>>()?;
+            .collect::<Result<Vec<Message>>>()?;
         let more = rows.len() > limit as usize;
         rows.truncate(limit as usize);
         rows.reverse();

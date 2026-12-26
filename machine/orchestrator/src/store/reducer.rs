@@ -25,9 +25,9 @@ pub(super) fn reduce(tx: &Transaction<'_>, record: &Record) -> Result<()> {
             )?;
             run(
                 tx,
-                "INSERT INTO messages(seq,version,place,dialog,id,kind,status,segment)
-                 VALUES(?1,?1,?1,?2,?3,'switch','done',?4)",
-                params![seq, dialog, id, segment],
+                "INSERT INTO messages(seq,version,place,dialog,id,kind,status,segment,agent)
+                 VALUES(?1,?1,?1,?2,?3,'switch','done',?4,?5)",
+                params![seq, dialog, id, segment, agent],
             )?;
         }
         Event::Message(message, text) => {
@@ -42,9 +42,16 @@ pub(super) fn reduce(tx: &Transaction<'_>, record: &Record) -> Result<()> {
         Event::Switch(segment) => {
             run(
                 tx,
-                "INSERT INTO messages(seq,version,place,dialog,id,kind,status,segment)
-                 VALUES(?1,?1,?2,?3,?4,'switch','waiting',?5)",
-                params![seq, WAITING + seq, dialog, id, segment.id.to_string()],
+                "INSERT INTO messages(seq,version,place,dialog,id,kind,status,segment,agent)
+                 VALUES(?1,?1,?2,?3,?4,'switch','waiting',?5,?6)",
+                params![
+                    seq,
+                    WAITING + seq,
+                    dialog,
+                    id,
+                    segment.id.to_string(),
+                    segment.agent
+                ],
             )?;
             stop_incoming(tx, &dialog)?;
         }
@@ -286,12 +293,12 @@ fn check_summary(tx: &Transaction<'_>, dialog: &str, covers_up_to: &str) -> Resu
 
 /// Activate the next agent. Its segment starts without history of its own.
 fn switch(tx: &Transaction<'_>, at: i64, dialog: &str, status: &str) -> Result<()> {
-    let (seq, segment): (i64, Option<String>) = tx
+    let (seq, segment, agent): (i64, Option<String>, Option<String>) = tx
         .prepare_cached(
-            "SELECT seq,CASE WHEN kind='switch' AND status=?2 THEN segment END FROM messages
+            "SELECT seq,CASE WHEN kind='switch' AND status=?2 THEN segment END,agent FROM messages
              WHERE dialog=?1 AND status IN ('waiting','working') ORDER BY seq LIMIT 1",
         )?
-        .query_row([dialog, status], |r| Ok((r.get(0)?, r.get(1)?)))
+        .query_row([dialog, status], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .context("Missing agent switch")?;
     let segment = segment.context("Expected agent switch")?;
     run(
@@ -302,9 +309,8 @@ fn switch(tx: &Transaction<'_>, at: i64, dialog: &str, status: &str) -> Result<(
     one(
         tx,
         "UPDATE dialogs SET segment=?1,attempt=NULL,attempt_id=NULL,last_start=NULL,
-         answer=NULL,answer_id=NULL,blocked=0,stop_pending=0,
-         agent=(SELECT agent FROM segment_bindings WHERE dialog=?2 AND segment=?1) WHERE id=?2",
-        [&segment, dialog],
+         answer=NULL,answer_id=NULL,blocked=0,stop_pending=0,agent=?2 WHERE id=?3",
+        params![segment, agent, dialog],
     )
 }
 

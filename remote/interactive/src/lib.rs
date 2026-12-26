@@ -1,8 +1,6 @@
 //! Optional interaction logic for desktop and terminal views.
 use anyhow::{Context, Result, ensure};
-use meissa_client::{
-    ALL, Connection, DialogId, Live, MeissaClient, MessageRow, ProviderInfo, Rows,
-};
+use meissa_client::{ALL, Connection, DialogId, Live, MeissaClient, Message, ProviderInfo, Rows};
 pub use meissa_core::{ProfileCommand, Registration, Setting};
 use std::future::Future;
 
@@ -39,8 +37,8 @@ pub trait View {
 /// A dialog this window has opened. It stays current until the window closes.
 struct Opened {
     id: DialogId,
-    rows: Live<Rows<MessageRow>>,
-    shown: Vec<MessageRow>,
+    rows: Live<Rows<Message>>,
+    shown: Vec<Message>,
 }
 
 pub struct InteractiveApp<V> {

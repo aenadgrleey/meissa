@@ -4,7 +4,7 @@ use crate::{Channel, Connection};
 use anyhow::{Context, Result, bail};
 use dialog_events::{
     DialogId, EventId,
-    rows::{Body, Draft, Key, MessageRow, Status, WAITING},
+    rows::{Draft, Key, Message, MessageKind, MessageStatus, WAITING},
 };
 use meissa_core::{Directory, Interaction, MachineClient, Reply, Update};
 use meissa_remote_store::Store;
@@ -165,16 +165,21 @@ impl State {
 
     /// The answer being written, as the row it will become. It stands after
     /// everything finished and before what waits.
-    pub fn draft(&self, dialog: DialogId) -> Option<MessageRow> {
+    pub fn draft(&self, dialog: DialogId) -> Option<Message> {
         let (attempt, text) = self.drafts.get(&dialog)?;
-        Some(MessageRow {
+        Some(Message {
             key: Key {
                 place: WAITING - 1,
                 seq: 0,
             },
             id: *attempt,
-            status: Status::Working,
-            body: Body::Answer(text.clone()),
+            dialog,
+            kind: MessageKind::Answer,
+            status: MessageStatus::Working,
+            text: Some(text.clone()),
+            segment: None,
+            agent: None,
+            notice: None,
         })
     }
 
@@ -483,10 +488,7 @@ mod tests {
                 text: text.into(),
             })
         };
-        let text = |state: &State| match state.draft(dialog)?.body {
-            Body::Answer(text) => Some(text),
-            _ => None,
-        };
+        let text = |state: &State| state.draft(dialog)?.text;
         state.receive(batch(1, None, false))?;
         state.receive(piece(a, 0, "early"))?;
         assert_eq!(text(&state), None);

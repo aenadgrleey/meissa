@@ -1,11 +1,11 @@
 //! A Remote must hold exactly what Machine has in every loaded part, whatever
 //! happened to the connection in between.
 use super::*;
-use dialog_events::rows::{Batch, Body, Key, MessageRow, Notice, Status, Stretch};
+use dialog_events::rows::{Batch, Key, Message, MessageKind, MessageStatus, Notice, Stretch};
 use meissa_remote_store::Store;
 
 /// The whole dialog, read by a Remote that never had a copy.
-fn everything(store: &MachineStore, dialog: Uuid) -> Result<Vec<MessageRow>> {
+fn everything(store: &MachineStore, dialog: Uuid) -> Result<Vec<Message>> {
     let mut reader = RowReader::new(None);
     reader.newest = 1000;
     reader.follow(dialog, None);
@@ -286,12 +286,16 @@ fn a_dialog_reads_as_a_conversation() -> Result<()> {
     let show = || -> Result<Vec<String>> {
         Ok(everything(&b.store, b.id)?
             .into_iter()
-            .map(|row| match (row.status, row.body) {
-                (Status::Waiting, Body::Message(t)) => format!("waiting {t}"),
-                (Status::Waiting, Body::Agent(_)) => "waiting agent".into(),
-                (_, Body::Message(t) | Body::Answer(t)) => t,
-                (_, Body::Agent(_)) => "agent".into(),
-                (_, Body::Notice(n)) => format!("{n:?}"),
+            .map(|row| {
+                let shown = match row.kind {
+                    MessageKind::Message | MessageKind::Answer => row.text.unwrap(),
+                    MessageKind::Switch => "agent".into(),
+                    MessageKind::Notice => format!("{:?}", row.notice.unwrap()),
+                };
+                match row.status {
+                    MessageStatus::Waiting => format!("waiting {shown}"),
+                    _ => shown,
+                }
             })
             .collect())
     };
@@ -363,8 +367,8 @@ fn a_failure_for_one_remote_is_not_a_line_for_everyone() -> Result<()> {
     assert_eq!(everything(&b.store, b.id)?.len(), 1);
     b.commit(failure())?;
     assert!(matches!(
-        &everything(&b.store, b.id)?[1].body,
-        Body::Notice(Notice::ProviderFailed { .. })
+        &everything(&b.store, b.id)?[1].notice,
+        Some(Notice::ProviderFailed { .. })
     ));
     Ok(())
 }

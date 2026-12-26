@@ -1,11 +1,15 @@
 //! What changed for one Remote since it last looked. The version of a row is the
 //! journal position of the event that changed it, so nothing is tracked per
 //! Remote in the database. Rows are never deleted, only moved.
-use super::{EventStore, ProjectionStore, projections::VERSION, schema};
-use crate::{DialogId, Segment};
-use anyhow::{Context, Result, bail, ensure};
-use dialog_events::rows::{Batch, Body, Feed, Held, Key, Known, MessageRow, Status, Stretch, join};
-use rusqlite::{Connection, Row, params};
+use super::{
+    EventStore, ProjectionStore,
+    projections::VERSION,
+    schema::{self, MESSAGE_COLUMNS, read_message},
+};
+use crate::DialogId;
+use anyhow::{Context, Result, ensure};
+use dialog_events::rows::{Batch, Feed, Held, Key, Known, Message, Stretch, join};
+use rusqlite::{Connection, params};
 use std::collections::BTreeMap;
 
 const NEWEST: u32 = 50;
@@ -174,22 +178,14 @@ fn changed(db: &Connection, dialog: &str, since: i64) -> Result<Vec<Key>> {
         .collect::<rusqlite::Result<_>>()?)
 }
 
-const COLUMNS: &str = "m.place,m.seq,m.id,m.kind,m.status,m.text,m.segment,
-    (SELECT agent FROM segment_bindings WHERE dialog=m.dialog AND segment=m.segment),m.notice";
-
 /// Rows from `below` down, newest first, and the part of the dialog they cover.
-fn page(
-    db: &Connection,
-    dialog: &str,
-    below: Key,
-    limit: u32,
-) -> Result<(Vec<MessageRow>, Stretch)> {
+fn page(db: &Connection, dialog: &str, below: Key, limit: u32) -> Result<(Vec<Message>, Stretch)> {
     let mut query = db.prepare_cached(&format!(
-        "SELECT {COLUMNS} FROM messages m WHERE m.dialog=? AND (m.place,m.seq)<=(?,?)
-         ORDER BY m.place DESC,m.seq DESC"
+        "SELECT {MESSAGE_COLUMNS} FROM messages WHERE dialog=? AND (place,seq)<=(?,?)
+         ORDER BY place DESC,seq DESC"
     ))?;
     let mut rows = query.query(params![dialog, below.place, below.seq])?;
-    let mut page: Vec<MessageRow> = Vec::new();
+    let mut page: Vec<Message> = Vec::new();
     let mut bytes = 0;
     // The row at `below` is usually known already and does not count.
     let mut count = 0;
@@ -198,11 +194,8 @@ fn page(
             let lo = page.last().context("Empty page")?.key;
             return Ok((page, Stretch { lo, hi: below }));
         }
-        let row = read(row)?;
-        bytes += match &row.body {
-            Body::Message(text) | Body::Answer(text) => text.len(),
-            Body::Agent(_) | Body::Notice(_) => 0,
-        };
+        let row = read_message(row)?;
+        bytes += row.text.as_ref().map_or(0, String::len);
         count += u32::from(row.key != below);
         page.push(row);
     }
@@ -210,37 +203,10 @@ fn page(
     Ok((page, Stretch { lo, hi: below }))
 }
 
-fn message(db: &Connection, seq: i64) -> Result<MessageRow> {
-    let mut query =
-        db.prepare_cached(&format!("SELECT {COLUMNS} FROM messages m WHERE m.seq=?"))?;
+fn message(db: &Connection, seq: i64) -> Result<Message> {
+    let mut query = db.prepare_cached(&format!(
+        "SELECT {MESSAGE_COLUMNS} FROM messages WHERE seq=?"
+    ))?;
     let mut rows = query.query([seq])?;
-    read(rows.next()?.context("Missing message")?)
-}
-
-fn read(row: &Row<'_>) -> Result<MessageRow> {
-    let text = |index| row.get::<_, String>(index);
-    Ok(MessageRow {
-        key: Key {
-            place: row.get(0)?,
-            seq: row.get(1)?,
-        },
-        id: row.get_ref(2)?.as_str()?.parse()?,
-        status: match row.get_ref(4)?.as_str()? {
-            "waiting" => Status::Waiting,
-            "working" => Status::Working,
-            "done" => Status::Done,
-            "cancelled" => Status::Cancelled,
-            other => bail!("Unknown status {other}"),
-        },
-        body: match row.get_ref(3)?.as_str()? {
-            "message" => Body::Message(text(5)?),
-            "answer" => Body::Answer(text(5)?),
-            "switch" => Body::Agent(Segment {
-                id: row.get_ref(6)?.as_str()?.parse()?,
-                agent: text(7)?,
-            }),
-            "notice" => Body::Notice(serde_json::from_str(row.get_ref(8)?.as_str()?)?),
-            other => bail!("Unknown kind {other}"),
-        },
-    })
+    read_message(rows.next()?.context("Missing message")?)
 }

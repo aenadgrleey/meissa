@@ -1,7 +1,7 @@
 //! A terminal cannot repaint what it has printed. This finds what to add to it.
 use meissa_client::{
-    Agent, AgentSettings, Body, Connection, Dialog, DialogId, MessageRow, ProviderInfo, Rows,
-    Status, WAITING,
+    Agent, AgentSettings, Connection, Dialog, DialogId, Message, MessageKind, MessageStatus,
+    ProviderInfo, Rows, WAITING,
 };
 use uuid::Uuid;
 
@@ -39,25 +39,25 @@ pub enum Change {
     /// A notice, or an agent switch that has started or finished.
     Row {
         dialog: DialogId,
-        row: MessageRow,
+        row: Message,
     },
-    History(Rows<MessageRow>),
+    History(Rows<Message>),
     Error(String),
 }
 
 /// A switch that has not happened yet is not part of the history.
-pub fn happened(row: &MessageRow) -> bool {
-    !matches!(row.body, Body::Agent(_)) || row.status == Status::Done
+pub fn happened(row: &Message) -> bool {
+    row.kind != MessageKind::Switch || row.status == MessageStatus::Done
 }
 
-fn draft(rows: &[MessageRow]) -> Option<(&MessageRow, &str)> {
-    rows.iter().find_map(|row| match &row.body {
-        Body::Answer(text) if row.status == Status::Working => Some((row, text.as_str())),
-        _ => None,
-    })
+fn draft(rows: &[Message]) -> Option<(&Message, &str)> {
+    let row = rows
+        .iter()
+        .find(|row| row.kind == MessageKind::Answer && row.status == MessageStatus::Working)?;
+    Some((row, row.text.as_deref()?))
 }
 
-fn placed(rows: &[MessageRow]) -> impl Iterator<Item = &MessageRow> {
+fn placed(rows: &[Message]) -> impl Iterator<Item = &Message> {
     let unfinished = draft(rows).map(|(row, _)| row.key);
     rows.iter()
         .filter(move |row| row.key.place < WAITING && Some(row.key) != unfinished)
@@ -65,22 +65,22 @@ fn placed(rows: &[MessageRow]) -> impl Iterator<Item = &MessageRow> {
 
 /// Rows take their place in the order things happen. So everything after the
 /// last known place is new, and rows loaded above it are not.
-pub fn news(dialog: DialogId, shown: &[MessageRow], next: &[MessageRow]) -> Vec<Change> {
+pub fn news(dialog: DialogId, shown: &[Message], next: &[Message]) -> Vec<Change> {
     let known = placed(shown).map(|row| row.key.place).max().unwrap_or(0);
     let mut written = draft(shown).map(|(row, text)| (row.id, text));
     let mut changes = Vec::new();
     for row in placed(next).filter(|row| row.key.place > known) {
-        changes.push(match &row.body {
-            Body::Message(_) => continue,
-            Body::Answer(text) => Change::Answer {
+        changes.push(match row.kind {
+            MessageKind::Message => continue,
+            MessageKind::Answer => Change::Answer {
                 dialog,
-                text: text.clone(),
+                text: row.text.clone().unwrap_or_default(),
                 previous: written
                     .take_if(|(id, _)| *id == row.id)
                     .map(|(_, text)| text.to_owned())
                     .unwrap_or_default(),
             },
-            Body::Agent(_) | Body::Notice(_) => Change::Row {
+            MessageKind::Switch | MessageKind::Notice => Change::Row {
                 dialog,
                 row: row.clone(),
             },

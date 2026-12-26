@@ -24,6 +24,9 @@ fn a_mistake_names_its_line() {
             "another event",
         ),
         ("  cancel:", "  Cancel:", "snake_case"),
+        ("parts_by: dialog", "parts_by: id", "parts need a column"),
+        ("text: text?", "place: text?", "added by itself"),
+        ("[waiting, working", "[waiting, Working", "snake_case"),
     ] {
         let line = GOOD[..GOOD.find(from).unwrap()].matches('\n').count() + 1;
         let error = GOOD.replacen(from, to, 1).parse::<Schema>().unwrap_err();

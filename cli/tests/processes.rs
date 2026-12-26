@@ -692,7 +692,7 @@ async fn named_sdk_calls_and_projection_streams_share_the_public_contract() -> R
 
 #[tokio::test]
 async fn rows_and_drafts_reach_a_client_that_joins_in_the_middle() -> Result<()> {
-    use meissa_core::{MachineClient, Update, rows::Body};
+    use meissa_core::{MachineClient, Update, rows::MessageKind};
     let server = ClaudeServer::start().await?;
     let home = server.path();
     let host = start(home).await?;
@@ -710,7 +710,7 @@ async fn rows_and_drafts_reach_a_client_that_joins_in_the_middle() -> Result<()>
     while let Some(update) = first.buffered() {
         if let Update::Rows(batch) = update {
             let mut rows = batch.feeds.into_iter().flat_map(|f| f.rows);
-            sent |= rows.any(|r| matches!(r.body, Body::Message(text) if text == "survive"));
+            sent |= rows.any(|r| r.text.as_deref() == Some("survive"));
         }
     }
     assert!(sent);
@@ -726,7 +726,8 @@ async fn rows_and_drafts_reach_a_client_that_joins_in_the_middle() -> Result<()>
                     }
                     Update::Rows(batch) => {
                         for row in batch.feeds.into_iter().flat_map(|f| f.rows) {
-                            if let Body::Answer(text) = row.body {
+                            if row.kind == MessageKind::Answer {
+                                let text = row.text.context("An answer without text")?;
                                 ensure!(text.starts_with(&*draft));
                                 *draft = text;
                             }

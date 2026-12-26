@@ -23,7 +23,7 @@ mod worker;
 pub use actor::Actor;
 pub use dialog_events::{
     DialogId, Segment,
-    rows::{Body, Dialog, Key, MessageRow, Notice, Status, WAITING},
+    rows::{Dialog, Key, Message, MessageKind, MessageStatus, Notice, WAITING},
 };
 pub use live::Live;
 pub use meissa_core::{AgentSettings, MachineClient, ProviderInfo};

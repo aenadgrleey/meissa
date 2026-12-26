@@ -22,6 +22,25 @@ tables:
       summary: id?
       stop_pending: bool
 
+  messages:
+    about: >
+      The newest rows of a dialog and everything that comes after them, in reading order. Nothing is
+      missing between them. To scroll up, ask for more. What is already here is not loaded again. An
+      answer that is being written is an ordinary row with a growing text.
+    row: Message
+    load: { parts_by: dialog }
+    columns:
+      id: id              # an answer has the ID of its attempt, also while it is being written
+      dialog: dialogs.id
+      kind: [message, answer, switch, notice]
+      status: [waiting, working, done, cancelled]
+      text: text?         # of a message or an answer
+      segment: id?        # the one that answered, or the one to switch to
+      agent: text?        # the one to switch to
+      notice: Notice?     # a type from contracts/events
+    private:
+      answer: event?      # the answer that closed a message, an answer points to itself
+
 events:
   create_dialog:
     from: client

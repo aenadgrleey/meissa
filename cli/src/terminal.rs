@@ -1,7 +1,8 @@
 //! Temporary line-oriented view. Only this adapter knows about slash commands and stdout.
 use anyhow::{Context, Result, bail};
 use meissa_client::{
-    Agent, AgentSettings, Body, Connection, Dialog, MessageRow, Notice, ProviderInfo, Rows, Status,
+    Agent, AgentSettings, Connection, Dialog, Message, MessageKind, MessageStatus, Notice,
+    ProviderInfo, Rows,
 };
 use meissa_interactive::{Change, Intent, ProfileCommand, Registration, Setting, View, happened};
 use meissa_sdk::machine::{ProviderError, pauses_provider};
@@ -260,16 +261,23 @@ impl<W: Write> PlainTerminal<W> {
         Ok(())
     }
 
-    fn history(&mut self, messages: Rows<MessageRow>) -> io::Result<()> {
+    fn history(&mut self, messages: Rows<Message>) -> io::Result<()> {
         if !messages.is_complete {
             writeln!(self.out, "... older messages are not loaded ...")?;
         }
         for row in messages.rows.into_iter().filter(happened) {
-            match row.body {
-                Body::Agent(s) => writeln!(self.out, "Agent {} (segment {})", s.agent, s.id)?,
-                Body::Message(t) => writeln!(self.out, "You: {}", safe(&t))?,
-                Body::Answer(t) => writeln!(self.out, "Answer: {}", safe(&t))?,
-                Body::Notice(notice) => match notice {
+            let text = safe(row.text.as_deref().unwrap_or_default());
+            match (row.kind, row.notice) {
+                (MessageKind::Switch, _) => writeln!(
+                    self.out,
+                    "Agent {} (segment {})",
+                    row.agent.unwrap_or_default(),
+                    row.segment.unwrap_or_default()
+                )?,
+                (MessageKind::Message, _) => writeln!(self.out, "You: {text}")?,
+                (MessageKind::Answer, _) => writeln!(self.out, "Answer: {text}")?,
+                (MessageKind::Notice, None) => {}
+                (MessageKind::Notice, Some(notice)) => match notice {
                     Notice::CancelRejected(reason) => writeln!(self.out, "Rejected {reason:?}")?,
                     Notice::CancelFailed(reason) => writeln!(self.out, "Failed {reason:?}")?,
                     Notice::DeliveryUncertain => writeln!(self.out, "Delivery uncertain")?,
@@ -294,16 +302,17 @@ impl<W: Write> PlainTerminal<W> {
         self.out.flush()
     }
 
-    fn row(&mut self, id: Uuid, row: MessageRow) -> io::Result<()> {
+    fn row(&mut self, id: Uuid, row: Message) -> io::Result<()> {
         let short = &id.to_string()[..8];
         self.newline()?;
-        let notice = match row.body {
-            Body::Agent(_) if row.status == Status::Working => {
-                return writeln!(self.out, "[{short}] Summarizing");
-            }
-            Body::Agent(_) => return writeln!(self.out, "[{short}] Switched"),
-            Body::Notice(notice) => notice,
-            Body::Message(_) | Body::Answer(_) => return Ok(()),
+        if row.kind == MessageKind::Switch {
+            return match row.status {
+                MessageStatus::Working => writeln!(self.out, "[{short}] Summarizing"),
+                _ => writeln!(self.out, "[{short}] Switched"),
+            };
+        }
+        let Some(notice) = row.notice else {
+            return Ok(());
         };
         match notice {
             Notice::CancelRejected(reason) => writeln!(self.out, "[{short}] Rejected {reason:?}"),

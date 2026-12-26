@@ -1,6 +1,6 @@
 //! What a Remote stores and shows. Machine sends finished rows, so a Remote
 //! never works out a dialog from events.
-use crate::{DialogId, EventId, FailureReason, ProviderErrorKind, RejectionReason, Segment};
+use crate::{DialogId, EventId, FailureReason, ProviderErrorKind, RejectionReason};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -54,15 +54,6 @@ pub fn join(stretches: &mut Vec<Stretch>, new: Stretch) {
     });
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum Status {
-    Waiting,
-    Working,
-    Done,
-    Cancelled,
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub enum Notice {
     CancelRejected(RejectionReason),
@@ -76,28 +67,6 @@ pub enum Notice {
         /// Unix seconds.
         retry_at: Option<i64>,
     },
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum Body {
-    Message(String),
-    Answer(String),
-    /// The agent that takes over. The first one starts the dialog.
-    Agent(Segment),
-    Notice(Notice),
-}
-
-/// One line of a dialog.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct MessageRow {
-    #[serde(flatten)]
-    pub key: Key,
-    /// Stays the same for the whole life of the row. An answer has the ID of
-    /// its attempt, also while it is being written.
-    pub id: Uuid,
-    pub status: Status,
-    pub body: Body,
 }
 
 include!(concat!(env!("OUT_DIR"), "/schema.rs"));
@@ -146,7 +115,7 @@ pub struct Batch {
 pub struct Feed {
     pub dialog: DialogId,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub rows: Vec<MessageRow>,
+    pub rows: Vec<Message>,
     /// Every loaded part after this batch.
     pub stretches: Vec<Stretch>,
     /// Rows whose place on the Remote is wrong. They are in a hole now.

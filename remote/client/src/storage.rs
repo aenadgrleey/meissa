@@ -5,7 +5,7 @@ use crate::{
     worker::{Handle, State},
 };
 use anyhow::Result;
-use dialog_events::{DialogId, rows::MessageRow};
+use dialog_events::{DialogId, rows::Message};
 use meissa_core::{AgentSettings, ProviderInfo};
 
 /// Ask for the whole dialog. It loads in pages.
@@ -36,16 +36,6 @@ pub struct Agent {
 pub struct Storage(pub(crate) Handle);
 
 impl Storage {
-    /// The newest `last` rows of a dialog and everything that comes after them,
-    /// in reading order. Nothing is missing between them. To scroll up, ask for
-    /// more: what is already here is not loaded again.
-    ///
-    /// Fewer complete rows than `last` mean that the dialog starts here. An
-    /// answer that is being written is an ordinary row with a growing text.
-    pub fn messages(&self, dialog: DialogId, last: u32) -> Live<Rows<MessageRow>> {
-        Live::new(&self.0, move |state| messages(state, dialog, last)).window(dialog, last)
-    }
-
     pub fn agents(&self) -> Live<Rows<Agent>> {
         Live::new(&self.0, |state| {
             let known = state.directory.iter().flat_map(|d| &d.agent_settings);
@@ -88,7 +78,8 @@ impl Storage {
     }
 }
 
-fn messages(state: &State, dialog: DialogId, last: u32) -> Result<Rows<MessageRow>> {
+/// Fewer complete rows than `last` mean that the dialog starts here.
+pub(crate) fn messages(state: &State, dialog: DialogId, last: u32) -> Result<Rows<Message>> {
     let newest = state.store.newest(dialog, last)?;
     let mut rows = newest.rows;
     let is_complete = newest.start || rows.len() >= last as usize;
