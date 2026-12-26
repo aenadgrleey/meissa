@@ -181,7 +181,7 @@ async fn a_screen_sees_one_table_from_question_to_answer() -> Result<()> {
     client.actor.set_model(dialog, Some("m".into())).await?;
     let list = client.storage.dialog_settings().get().await?.rows;
     let own = list.iter().find(|s| s.dialog == dialog).unwrap();
-    assert_eq!(own.settings.model.as_deref(), Some("m"));
+    assert_eq!(own.model.as_deref(), Some("m"));
     task.abort();
     Ok(())
 }
@@ -411,5 +411,38 @@ async fn activity_before_rows_are_on_does_not_break_the_connection() -> Result<(
     tokio::time::sleep(Duration::from_millis(50)).await;
     let client = MeissaClient::open(Channel::Embedded(early)).await?;
     assert_eq!(client.storage.dialogs().get().await?.rows[0].id, dialog);
+    Ok(())
+}
+
+#[tokio::test]
+async fn settings_changed_elsewhere_arrive_by_themselves() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut machine = Machine::open(&root.path().join("machine.db"))?;
+    let one = MeissaClient::open(Channel::Embedded(machine.client().await?)).await?;
+    let two = MeissaClient::open(Channel::Embedded(machine.client().await?)).await?;
+    let (mut agents, mut own, mut profiles) = (
+        two.storage.agents(),
+        two.storage.dialog_settings(),
+        two.storage.profiles(),
+    );
+    assert!(agents.next().await?.rows.is_empty());
+    let dialog = setup(&one, "/nonexistent", root.path()).await?;
+    until(&mut own, |list| list.rows.len() == 1).await?;
+    let actor = &one.actor;
+    actor
+        .set_agent_model("writer", Some("later".into()))
+        .await?;
+    until(&mut agents, |list| {
+        list.rows.first().and_then(|a| a.model.as_deref()) == Some("later")
+    })
+    .await?;
+    actor.set_instructions(dialog, "short").await?;
+    until(&mut own, |list| list.rows[0].instructions == "short").await?;
+    assert_eq!(own.get().await?.rows[0].model, None);
+    // The new name of a profile shows in every list at once.
+    actor.rename_profile("local", "home").await?;
+    until(&mut profiles, |list| list.rows[0].name == "home").await?;
+    let now = two.storage.agents().next().await?;
+    assert_eq!(now.rows[0].profile.as_deref(), Some("home"));
     Ok(())
 }

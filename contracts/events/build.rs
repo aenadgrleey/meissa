@@ -1,3 +1,6 @@
+use meissa_schema::{build, rust};
+
 fn main() {
-    meissa_schema::build(meissa_schema::rust::rows);
+    build("schema.rs", rust::rows);
+    build("journal.rs", rust::journal);
 }

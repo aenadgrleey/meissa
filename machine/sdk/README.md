@@ -31,7 +31,7 @@ Use `Machine::accept` to attach an accepted Unix stream to that same Machine. Th
 
 ## What clients can do
 
-Machine methods, named JSON calls and terminal actions that require Machine enter `Client::dispatch`. The [host](src/session.rs) turns an `Interaction` into the marked event. Both transports use the same dispatch path. Only Machine assigns trusted IDs and builds journal envelopes. The former `Request` name is a compatibility alias. Selection belongs to each Remote. Pass a dialog ID directly to `dialogs.history`, `dialogs.send` and other dialog methods. The old `SelectDialog` request and `dialogs.select` method have been removed. The `Selected` reply still carries the new ID after dialog creation.
+Machine methods, named JSON calls and terminal actions that require Machine enter `Client::dispatch`. The [host](src/session.rs) handles every `Interaction` in its `Handler`. Both transports use the same dispatch path. Only Machine assigns trusted IDs and builds journal envelopes. The former `Request` name is a compatibility alias. Selection belongs to each Remote. Pass a dialog ID directly to `dialogs.history`, `dialogs.send` and other dialog methods. The old `SelectDialog` request and `dialogs.select` method have been removed. The `Selected` reply still carries the new ID after dialog creation.
 
 ## Discover methods
 
@@ -47,33 +47,21 @@ for operation in catalog["operations"].as_array().unwrap() {
 # Ok::<(), anyhow::Error>(())
 ```
 
-## Add an interaction
+## Add a request
 
-The five basic dialog commands are declared in the [YAML schema](../../schema/README.md), which is a trial. For every other one, mark a command on the [dialog event](../../contracts/events/src/lib.rs) or [session event](../../contracts/events/src/session.rs) itself. Write the public description as a `///` comment on the variant. The event derive reuses it for Rust method documentation and the `description` field of each operation in `meissa machine describe`. Multiple lines retain their Markdown formatting. For example, clearing a pause has the following declaration.
+Describe it under `events` in the [schema](../../schema/README.md):
 
-```text
-/// Clear the profile's send pause. Stopped dialogs still require an explicit retry.
-#[kind(command)]
-#[scope(owner_machine, remotes)]
-#[retention(durable)]
-#[interaction]
-#[service(AuthProfiles)]
-#[method(resume)]
-#[input(ResumeProvider(name: String) => Uuid::nil(), (name))]
-ResumeProvider(String),
+```yaml
+  cancel:
+    from: client
+    about: Request cancellation of the active generation in this dialog.
+    call: dialogs.cancel
+    fields: { dialog: dialogs.id }
 ```
 
-The [event derive](../../contracts/event-derive/src/interaction.rs) exports only marked commands. The [client bindings](../../core/src/api.rs) generate the Rust method, named JSON decoder, argument schema, access mode and event construction. This example gives `sdk.auth_profiles().resume(name)` and `{"call":"auth_profiles.resume","args":{"name":"..."}}`. The derive rejects interactions on facts and feedback.
+This gives `client.actor.cancel(dialog)` for screens, `machine.dialogs().cancel(dialog)` over a raw connection, `{"call":"dialogs.cancel","args":{"dialog":"..."}}` for programs, and an entry in `meissa machine describe`. The build then fails until [the session](src/session.rs) has a function `cancel` in its `Handler`.
 
-The bare marker uses the domain service and converts the variant name to snake case. The default reply is `Submitted`, which acknowledges submission and carries no value. Session commands share the service and reply specified by their group. The [reply declaration](../../core/src/api.rs) supplies the return type and decoder.
-
-Use overrides only where the public contract differs. For example, `ResumeProvider` belongs to `#[service(AuthProfiles)]`. Keep `#[access(ExecApproval)]` on calls that require the dedicated approval flow.
-
-Durable dialog commands go through the store's validation, journal and scheduling logic. New domain behavior still needs its validation and handling there. An ordinary command uses its named fields as arguments. Use `#[input(...)]` for a custom target or Machine-assigned fields.
-
-Ephemeral session commands run in `Session::handle_session`. Add a match arm for each new one. The command itself has no replay record. It may produce durable effects. For example, refreshing a profile schedules a check and the resulting quota observation is persisted. An exec-enabled send records the message and keeps the approval channel local.
-
-The `#[wire(...)]` mappings preserve older grouped socket encodings. New methods in an existing service need no entry in a separate operation catalog. `Control` is the default JSON access mode. `Streaming` requires a persistent client, `Rows` is not available in JSON Lines, and `ExecApproval` stays on the dedicated one-shot approval flow. Terminal shortcuts are optional.
+The function decides what the request means. A dialog command is appended to the store, which validates it, writes it to the journal and schedules the work. A change of settings writes its table directly. Only Machine chooses new IDs, so `send` creates the message ID and returns it. `reply` in the schema names what comes back, and the default `Submitted` carries no value.
 
 ## Read and observe state
 

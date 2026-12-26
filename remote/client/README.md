@@ -13,7 +13,7 @@ chat = client.storage.messages(dialog, 100);        // scrolled up
 
 ## Storage
 
-`dialogs()`, `messages(dialog, last)`, `agents()` and `profiles()` return a [Live](src/live.rs) value.
+`dialogs()`, `messages(dialog, last)`, `dialog_settings()`, `agents()` and `profiles()` return a [Live](src/live.rs) value.
 
 - **`next`** gives the current answer and then every new one. A slow screen skips the answers in between.
 - **`get`** asks Machine for everything it has by now and answers once. Without a connection it returns what is here.
@@ -33,7 +33,7 @@ Messages are always neighbours. If there is a hole, the storage returns only the
 
 ## Actor
 
-[Actions](src/actor.rs) are plain methods such as `create_dialog`, `send`, `cancel`, `retry`, `set_model` and `sign_in`. Only Machine changes data, so an action goes there and returns after its rows have arrived in the storage. Without a connection it fails and nothing is sent. If the connection breaks before the reply, the action may have run, and the client never repeats it by itself.
+Actions are plain methods such as `create_dialog`, `send`, `cancel`, `retry`, `set_model` and `sign_in`. [The schema](../../schema/meissa.yaml) lists all of them and all tables, and the methods are generated from it. `actor.run(request)` takes any request. Only Machine changes data, so an action goes there and returns after its rows have arrived in the storage. Without a connection it fails and nothing is sent. If the connection breaks before the reply, the action may have run, and the client never repeats it by itself.
 
 ## How it works
 

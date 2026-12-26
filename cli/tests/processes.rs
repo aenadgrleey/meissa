@@ -501,10 +501,10 @@ async fn control_requests_work_in_process_and_via_a_persistent_socket() -> Resul
         .args(["machine", "--local", "--keep-alive"])
         .spawn()?;
     let requests = [
-        json!({"id":"reg","request":{"Register":{"Codex":{"name":"personal"}}}}),
-        json!({"id":"agent","request":{"Register":{"Agent":{"name":"writer","provider":"personal","instructions":"before"}}}}),
+        json!({"id":"reg","request":{"AddChatgpt":"personal"}}),
+        json!({"id":"agent","request":{"AddAgent":["writer","personal","before"]}}),
         json!({"id":"new","request":{"CreateDialog":"writer"}}),
-        json!({"id":"edit","request":{"ConfigureAgent":["writer",{"Model":"future-model"}]}}),
+        json!({"id":"edit","request":{"SetAgentModel":["writer","future-model"]}}),
         json!({"id":"invalid","request":{"AnswerStarted":{}}}),
         json!({"id":"bad","request":"List","text":"not a send"}),
         json!({"id":"list","request":"List"}),
@@ -539,7 +539,7 @@ async fn control_requests_work_in_process_and_via_a_persistent_socket() -> Resul
         .stdin
         .as_mut()
         .unwrap()
-        .write_all(b"{\"id\":\"watch\",\"request\":{\"WatchDirectory\":true}}\n")
+        .write_all(b"{\"id\":\"watch\",\"request\":\"WatchDirectory\"}\n")
         .await?;
     let mut reader = BufReader::new(watch.stdout.take().unwrap()).lines();
     let ack: Value = serde_json::from_str(&timeout(WAIT, reader.next_line()).await??.unwrap())?;
@@ -733,6 +733,7 @@ async fn rows_and_drafts_reach_a_client_that_joins_in_the_middle() -> Result<()>
                             }
                         }
                     }
+                    Update::Views(_) => {}
                     _ => anyhow::bail!("Events are off for this client"),
                 }
             }

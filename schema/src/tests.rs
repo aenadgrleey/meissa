@@ -23,7 +23,7 @@ fn a_mistake_names_its_line() {
             "call: dialogs.cancel",
             "another event",
         ),
-        ("  cancel:", "  Cancel:", "snake_case"),
+        ("  cancel:\n", "  Cancel:\n", "snake_case"),
         ("parts_by: dialog", "parts_by: id", "parts need a column"),
         ("text: text?", "place: text?", "added by itself"),
         ("[waiting, working", "[waiting, Working", "snake_case"),
@@ -38,7 +38,13 @@ fn a_mistake_names_its_line() {
 #[test]
 fn every_part_is_valid_rust() {
     let schema = GOOD.parse().unwrap();
-    for part in [rust::rows, rust::machine, rust::calls, rust::client] {
+    for part in [
+        rust::rows,
+        rust::machine,
+        rust::journal,
+        rust::requests,
+        rust::client,
+    ] {
         rust::format(part(&schema)).unwrap();
     }
 }

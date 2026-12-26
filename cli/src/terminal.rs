@@ -1,10 +1,10 @@
 //! Temporary line-oriented view. Only this adapter knows about slash commands and stdout.
 use anyhow::{Context, Result, bail};
 use meissa_client::{
-    Agent, AgentSettings, Connection, Dialog, Message, MessageKind, MessageStatus, Notice,
-    ProviderInfo, Rows,
+    Agent, Connection, Dialog, DialogSettings, Interaction, Message, MessageKind, MessageStatus,
+    Notice, Profile, Rows,
 };
-use meissa_interactive::{Change, Intent, ProfileCommand, Registration, Setting, View, happened};
+use meissa_interactive::{Change, Intent, View, happened};
 use meissa_sdk::machine::{ProviderError, pauses_provider};
 use std::{
     io::{self, BufRead, Write},
@@ -51,7 +51,7 @@ pub struct PlainTerminal<W> {
     lines: mpsc::Receiver<io::Result<String>>,
     out: W,
     printing: Option<Uuid>,
-    profiles: Vec<ProviderInfo>,
+    profiles: Vec<Profile>,
     offline: bool,
 }
 
@@ -77,36 +77,27 @@ impl PlainTerminal<io::Stdout> {
 
 fn parse(line: &str) -> Result<Intent> {
     let args = line.split_whitespace().collect::<Vec<_>>();
-    let model = |name: &str| Setting::Model((name != "default").then(|| name.to_owned()));
+    let own = |text: &str| text.to_owned();
+    let model = |name: &str| (name != "default").then(|| own(name));
+    let ask = Intent::Ask;
     Ok(match args.as_slice() {
-        ["/set-profile", agent, name] => {
-            Intent::ConfigureAgent(agent.to_string(), Setting::Profile(name.to_string()))
-        }
-        ["/model", agent, name] => Intent::ConfigureAgent(agent.to_string(), model(name)),
-        ["/instructions", agent, text @ ..] => {
-            Intent::ConfigureAgent(agent.to_string(), Setting::Instructions(text.join(" ")))
-        }
-        ["/use-profile", name] => Intent::ConfigureSegment(Setting::Profile(name.to_string())),
-        ["/segment-model", name] => Intent::ConfigureSegment(model(name)),
-        ["/segment-instructions", text @ ..] => {
-            Intent::ConfigureSegment(Setting::Instructions(text.join(" ")))
-        }
-        ["/profile", name, "openai" | "codex"] => Intent::Register(Registration::Codex {
-            name: name.to_string(),
-        }),
-        ["/profile", name, "api-key", key] => Intent::Register(Registration::OpenAiApiKey {
-            name: name.to_string(),
-            key_name: key.to_string(),
-        }),
-        ["/sign-in", name] => Intent::Profile(ProfileCommand::SignIn(name.to_string())),
-        ["/sign-out", name] => Intent::Profile(ProfileCommand::SignOut(name.to_string())),
-        ["/refresh", names @ ..] if names.len() <= 1 => Intent::Profile(ProfileCommand::Refresh(
-            names.first().map(|n| n.to_string()),
+        ["/set-profile", agent, name] => ask(Interaction::SetAgentProfile(own(agent), own(name))),
+        ["/model", agent, name] => ask(Interaction::SetAgentModel(own(agent), model(name))),
+        ["/instructions", agent, text @ ..] => ask(Interaction::SetAgentInstructions(
+            own(agent),
+            text.join(" "),
         )),
-        ["/rename-profile", name, new] => {
-            Intent::Profile(ProfileCommand::Rename(name.to_string(), new.to_string()))
-        }
-        ["/delete-profile", name] => Intent::Profile(ProfileCommand::Delete(name.to_string())),
+        ["/use-profile", name] => Intent::SetProfile(own(name)),
+        ["/segment-model", name] => Intent::SetModel(model(name)),
+        ["/segment-instructions", text @ ..] => Intent::SetInstructions(text.join(" ")),
+        ["/profile", name, "openai" | "codex"] => ask(Interaction::AddChatgpt(own(name))),
+        ["/profile", name, "api-key", key] => ask(Interaction::AddApiKey(own(name), own(key))),
+        ["/sign-in", name] => ask(Interaction::SignIn(own(name))),
+        ["/sign-out", name] => ask(Interaction::SignOut(own(name))),
+        ["/refresh"] => ask(Interaction::CheckProfiles),
+        ["/refresh", name] => ask(Interaction::CheckProfile(own(name))),
+        ["/rename-profile", name, new] => ask(Interaction::RenameProfile(own(name), own(new))),
+        ["/delete-profile", name] => ask(Interaction::DeleteProfile(own(name))),
         ["/provider" | "/profile", name, "claude", rest @ ..] if rest.len() <= 3 => {
             let binary = rest.first().copied().unwrap_or("claude").into();
             let home = rest
@@ -115,34 +106,28 @@ fn parse(line: &str) -> Result<Intent> {
                 .or_else(|| std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from))
                 .or_else(|| std::env::var_os("HOME").map(|v| PathBuf::from(v).join(".claude")))
                 .context("HOME missing")?;
-            Intent::Register(Registration::Claude {
-                name: name.to_string(),
-                binary,
-                home,
-                anthropic_profile_name: rest.get(2).map(|n| n.to_string()),
-            })
+            let profile = rest.get(2).map(|n| own(n));
+            ask(Interaction::AddClaude(own(name), binary, home, profile))
         }
         ["/provider", name, "openai" | "ws", labels @ ..] if labels.len() <= 1 => {
-            Intent::Register(Registration::OpenAi {
-                name: name.to_string(),
-                account: labels.first().map(|s| s.to_string()),
-            })
+            let label = labels.first().map(|s| own(s));
+            ask(Interaction::AddOpenai(own(name), label))
         }
-        ["/agent", name, provider, instructions @ ..] => Intent::Register(Registration::Agent {
-            name: name.to_string(),
-            provider: provider.to_string(),
-            instructions: instructions.join(" "),
-        }),
+        ["/agent", name, profile, text @ ..] => ask(Interaction::AddAgent(
+            own(name),
+            own(profile),
+            text.join(" "),
+        )),
         ["/list"] => Intent::List,
-        ["/new", agent] => Intent::NewDialog(agent.to_string()),
-        ["/switch", agent] => Intent::SwitchAgent(agent.to_string()),
+        ["/new", agent] => Intent::NewDialog(own(agent)),
+        ["/switch", agent] => Intent::SwitchAgent(own(agent)),
         ["/use", id] => Intent::SelectDialog(id.parse()?),
         ["/history"] => Intent::History,
         ["/cancel"] => Intent::Cancel,
-        ["/resume", provider] => Intent::ResumeProvider(provider.to_string()),
+        ["/resume", provider] => ask(Interaction::ResumeProfile(own(provider))),
         ["/retry"] => Intent::Retry,
         _ if line.starts_with('/') => bail!("Unknown command or arguments. Try /help"),
-        _ => Intent::Send(line.to_string()),
+        _ => Intent::Send(own(line)),
     })
 }
 
@@ -165,7 +150,7 @@ impl<W: Write> PlainTerminal<W> {
     }
 
     /// `live` prints only the profiles that changed.
-    fn profiles(&mut self, list: Vec<ProviderInfo>, live: bool) -> io::Result<()> {
+    fn profiles(&mut self, list: Vec<Profile>, live: bool) -> io::Result<()> {
         if live && self.profiles == list {
             return Ok(());
         }
@@ -235,27 +220,33 @@ impl<W: Write> PlainTerminal<W> {
 
     fn list(
         &mut self,
-        dialogs: Vec<(Dialog, AgentSettings)>,
+        dialogs: Vec<Dialog>,
+        settings: Vec<DialogSettings>,
         agents: Vec<Agent>,
     ) -> io::Result<()> {
-        for Agent { name, settings } in agents {
+        for agent in agents {
             writeln!(
                 self.out,
-                "Agent {name} ({}) model {} instructions {:?}",
-                settings.profile.as_deref().unwrap_or("[missing]"),
-                settings.model.as_deref().unwrap_or("default"),
-                settings.instructions
+                "Agent {} ({}) model {} instructions {:?}",
+                agent.name,
+                agent.profile.as_deref().unwrap_or("[missing]"),
+                agent.model.as_deref().unwrap_or("default"),
+                agent.instructions
             )?;
         }
-        for (dialog, settings) in dialogs {
+        for dialog in dialogs {
+            // Created a moment ago, its settings are still on the way.
+            let Some(own) = settings.iter().find(|s| s.dialog == dialog.id) else {
+                continue;
+            };
             writeln!(
                 self.out,
                 "Dialog {} agent {} profile {} model {} instructions {:?}",
                 dialog.id,
                 dialog.agent,
-                settings.profile.as_deref().unwrap_or("[missing]"),
-                settings.model.as_deref().unwrap_or("default"),
-                settings.instructions
+                own.profile.as_deref().unwrap_or("[missing]"),
+                own.model.as_deref().unwrap_or("default"),
+                own.instructions
             )?;
         }
         Ok(())
@@ -399,11 +390,12 @@ impl<W: Write> View for PlainTerminal<W> {
                     Change::SwitchQueued => writeln!(self.out, "Switch queued")?,
                     Change::List {
                         dialogs,
+                        settings,
                         agents,
                         profiles,
                     } => {
                         self.profiles(profiles, false)?;
-                        self.list(dialogs, agents)?;
+                        self.list(dialogs, settings, agents)?;
                     }
                     Change::History(messages) => self.history(messages)?,
                     Change::Error(err) => eprintln!("{}", safe(&err)),

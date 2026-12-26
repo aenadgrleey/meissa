@@ -53,6 +53,8 @@ The [Machine implementation](dialog-scheduling.md) projects pending work and use
 
 **Every Remote works through one client.** Decided by Nash on 2026-12-26. [MeissaClient](../remote/client/README.md) has a `storage` that shows data and an `actor` that asks Machine to change it. Holes, versions and the connection are hidden inside. An answer of the storage only says whether everything asked for is here. Mini-apps will get raw access to both. The terminal uses it. Android will too if a trial shows a good Kotlin API.
 
+**One schema describes tables and events.** Decided by Nash on 2026-12-26. Code for Machine and every client is generated from [meissa.yaml](../schema/README.md). Mini-apps will describe themselves in the same format.
+
 **A Remote only sends commands.** Machine is the only writer of shared data. A Remote with a local store saves a command, shows its expected result at once and sends it when Machine is reachable. The first terminal Remote requires a running local host even when offline.
 
 **Both sides must be online at the same time.** If Machine sleeps, a command waits on the phone. Android and iOS may not let the app send it in the background, so it can wait until the user opens the app again. Nash accepted this in exchange for having no data server.

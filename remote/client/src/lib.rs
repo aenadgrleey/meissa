@@ -23,11 +23,14 @@ mod worker;
 pub use actor::Actor;
 pub use dialog_events::{
     DialogId, Segment,
-    rows::{Dialog, Key, Message, MessageKind, MessageStatus, Notice, WAITING},
+    rows::{
+        Agent, Dialog, DialogSettings, Key, Message, MessageKind, MessageStatus, Notice, Profile,
+        WAITING,
+    },
 };
 pub use live::Live;
-pub use meissa_core::{AgentSettings, MachineClient, ProviderInfo};
-pub use storage::{ALL, Agent, DialogSettings, Rows, Storage};
+pub use meissa_core::{Interaction, MachineClient, Reply};
+pub use storage::{ALL, Rows, Storage};
 
 use anyhow::Result;
 use std::path::PathBuf;

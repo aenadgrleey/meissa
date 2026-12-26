@@ -1,7 +1,8 @@
 //! Optional interaction logic for desktop and terminal views.
 use anyhow::{Context, Result, ensure};
-use meissa_client::{ALL, Connection, DialogId, Live, MeissaClient, Message, ProviderInfo, Rows};
-pub use meissa_core::{ProfileCommand, Registration, Setting};
+use meissa_client::{
+    ALL, Connection, DialogId, Interaction, Live, MeissaClient, Message, Profile, Reply, Rows,
+};
 use std::future::Future;
 
 mod news;
@@ -12,19 +13,20 @@ const ROWS: u32 = 50;
 
 #[derive(Debug)]
 pub enum Intent {
-    Register(Registration),
-    Profile(ProfileCommand),
-    ConfigureAgent(String, Setting),
-    ConfigureSegment(Setting),
+    /// A request that needs nothing from this window.
+    Ask(Interaction),
     List,
     NewDialog(String),
     SelectDialog(DialogId),
+    // These concern the selected dialog.
     History,
     Send(String),
     SwitchAgent(String),
     Cancel,
     Retry,
-    ResumeProvider(String),
+    SetProfile(String),
+    SetModel(Option<String>),
+    SetInstructions(String),
 }
 
 pub trait View {
@@ -46,7 +48,7 @@ pub struct InteractiveApp<V> {
     view: V,
     selected: Option<DialogId>,
     opened: Vec<Opened>,
-    profiles: Live<Rows<ProviderInfo>>,
+    profiles: Live<Rows<Profile>>,
     connection: Live<Connection>,
 }
 
@@ -77,108 +79,60 @@ impl<V: View> InteractiveApp<V> {
     async fn resolve(&mut self, intent: Intent) -> Result<Change> {
         let selected = || self.selected.context("Select a dialog first");
         let MeissaClient { storage, actor, .. } = &self.client;
-        match intent {
-            Intent::Register(Registration::Agent {
-                name,
-                provider,
-                instructions,
-            }) => {
-                actor.add_agent(&name, provider, instructions).await?;
-                return Ok(Change::AgentAdded(name));
-            }
-            Intent::Register(profile) => return self.add_profile(profile).await,
-            Intent::Profile(command) => match command {
-                ProfileCommand::Refresh(name) => actor.check_profiles(name).await?,
-                ProfileCommand::SignIn(name) => actor.sign_in(name).await?,
-                ProfileCommand::SignOut(name) => actor.sign_out(name).await?,
-                ProfileCommand::Rename(name, new) => actor.rename_profile(name, new).await?,
-                ProfileCommand::Delete(name) => actor.delete_profile(name).await?,
+        Ok(match intent {
+            Intent::Ask(request) => match actor.run(request).await? {
+                Reply::ProviderAdded(name) => Change::ProfileAdded(name),
+                Reply::AgentAdded(name) => Change::AgentAdded(name),
+                // Settings have changed. Show the result as a whole.
+                Reply::Directory(_) => self.list().await?,
+                _ => Change::Done,
             },
-            Intent::ConfigureAgent(agent, setting) => match setting {
-                Setting::Profile(name) => actor.set_agent_profile(agent, name).await?,
-                Setting::Model(model) => actor.set_agent_model(agent, model).await?,
-                Setting::Instructions(text) => actor.set_agent_instructions(agent, text).await?,
-            },
-            Intent::ConfigureSegment(setting) => match setting {
-                Setting::Profile(name) => actor.set_profile(selected()?, name).await?,
-                Setting::Model(model) => actor.set_model(selected()?, model).await?,
-                Setting::Instructions(text) => actor.set_instructions(selected()?, text).await?,
-            },
-            Intent::List => {}
+            Intent::List => self.list().await?,
             Intent::NewDialog(agent) => {
                 let id = actor.create_dialog(agent).await?;
-                return self.select(id).await;
+                self.select(id).await?
             }
-            Intent::SelectDialog(id) => return self.select(id).await,
+            Intent::SelectDialog(id) => self.select(id).await?,
             Intent::History => {
                 let all = storage.messages(selected()?, ALL);
-                return Ok(Change::History(all.get().await?));
+                Change::History(all.get().await?)
             }
-            Intent::Send(text) => {
-                let id = actor.send(selected()?, text).await?;
-                return Ok(Change::Queued(id));
-            }
+            Intent::Send(text) => Change::Queued(actor.send(selected()?, text).await?),
             Intent::SwitchAgent(agent) => {
                 actor.switch_agent(selected()?, agent).await?;
-                return Ok(Change::SwitchQueued);
+                Change::SwitchQueued
             }
             Intent::Cancel => {
                 actor.cancel(selected()?).await?;
-                return Ok(Change::Done);
+                Change::Done
             }
             Intent::Retry => {
                 actor.retry(selected()?).await?;
-                return Ok(Change::Done);
+                Change::Done
             }
-            Intent::ResumeProvider(name) => {
-                actor.resume_profile(name).await?;
-                return Ok(Change::Done);
+            Intent::SetProfile(name) => {
+                actor.set_profile(selected()?, name).await?;
+                self.list().await?
             }
-        }
-        // Commands that change settings show the result as a whole.
-        let dialogs = storage.dialogs().get().await?.rows;
-        let settings = storage.dialog_settings().get().await?.rows;
-        Ok(Change::List {
-            dialogs: dialogs
-                .into_iter()
-                .map(|dialog| {
-                    let own = settings.iter().find(|s| s.dialog == dialog.id);
-                    let own = own.map(|s| s.settings.clone()).unwrap_or_default();
-                    (dialog, own)
-                })
-                .collect(),
-            agents: storage.agents().get().await?.rows,
-            profiles: storage.profiles().get().await?.rows,
+            Intent::SetModel(model) => {
+                actor.set_model(selected()?, model).await?;
+                self.list().await?
+            }
+            Intent::SetInstructions(text) => {
+                actor.set_instructions(selected()?, text).await?;
+                self.list().await?
+            }
         })
     }
 
-    async fn add_profile(&self, registration: Registration) -> Result<Change> {
-        let actor = &self.client.actor;
-        let name = match registration {
-            Registration::Codex { name } => {
-                actor.add_chatgpt(&name).await?;
-                name
-            }
-            Registration::OpenAi { name, account } => {
-                actor.add_openai(&name, account).await?;
-                name
-            }
-            Registration::OpenAiApiKey { name, key_name } => {
-                actor.add_api_key(&name, key_name).await?;
-                name
-            }
-            Registration::Claude {
-                name,
-                binary,
-                home,
-                anthropic_profile_name: profile,
-            } => {
-                actor.add_claude(&name, binary, home, profile).await?;
-                name
-            }
-            Registration::Agent { .. } => unreachable!("Handled by the caller"),
-        };
-        Ok(Change::ProfileAdded(name))
+    async fn list(&self) -> Result<Change> {
+        let storage = &self.client.storage;
+        Ok(Change::List {
+            dialogs: storage.dialogs().get().await?.rows,
+            settings: storage.dialog_settings().get().await?.rows,
+            agents: storage.agents().get().await?.rows,
+            profiles: storage.profiles().get().await?.rows,
+        })
     }
 
     /// An unknown dialog leaves the previous selection in place.

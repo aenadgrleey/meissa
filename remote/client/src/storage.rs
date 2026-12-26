@@ -1,12 +1,7 @@
-//! What a screen shows. Reading never fails because of the network. Tables of
-//! `schema/meissa.yaml` get their methods in `schema.rs`.
-use crate::{
-    Live,
-    worker::{Handle, State},
-};
+//! What a screen shows. Reading never fails because of the network.
+use crate::worker::{Handle, State};
 use anyhow::Result;
 use dialog_events::{DialogId, rows::Message};
-use meissa_core::{AgentSettings, ProviderInfo};
 
 /// Ask for the whole dialog. It loads in pages.
 pub const ALL: u32 = u32::MAX;
@@ -19,64 +14,9 @@ pub struct Rows<T> {
     pub is_complete: bool,
 }
 
-/// Of the active segment.
-#[derive(Clone, Debug, PartialEq)]
-pub struct DialogSettings {
-    pub dialog: DialogId,
-    pub settings: AgentSettings,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Agent {
-    pub name: String,
-    pub settings: AgentSettings,
-}
-
+/// Has a method for every table and view of `schema/meissa.yaml`.
 #[derive(Clone)]
 pub struct Storage(pub(crate) Handle);
-
-impl Storage {
-    pub fn agents(&self) -> Live<Rows<Agent>> {
-        Live::new(&self.0, |state| {
-            let known = state.directory.iter().flat_map(|d| &d.agent_settings);
-            Ok(Rows {
-                rows: known
-                    .map(|(name, settings)| Agent {
-                        name: name.clone(),
-                        settings: settings.clone(),
-                    })
-                    .collect(),
-                is_complete: state.directory.is_some(),
-            })
-        })
-    }
-
-    pub fn dialog_settings(&self) -> Live<Rows<DialogSettings>> {
-        Live::new(&self.0, |state| {
-            let known = state.directory.iter().flat_map(|d| &d.segment_settings);
-            Ok(Rows {
-                rows: known
-                    .map(|(dialog, settings)| DialogSettings {
-                        dialog: *dialog,
-                        settings: settings.clone(),
-                    })
-                    .collect(),
-                is_complete: state.directory.is_some(),
-            })
-        })
-    }
-
-    /// Accounts and API keys the agents run on. Credentials stay on Machine.
-    pub fn profiles(&self) -> Live<Rows<ProviderInfo>> {
-        Live::new(&self.0, |state| {
-            let known = state.directory.iter().flat_map(|d| &d.providers);
-            Ok(Rows {
-                rows: known.cloned().collect(),
-                is_complete: state.directory.is_some(),
-            })
-        })
-    }
-}
 
 /// Fewer complete rows than `last` mean that the dialog starts here.
 pub(crate) fn messages(state: &State, dialog: DialogId, last: u32) -> Result<Rows<Message>> {

@@ -63,7 +63,7 @@ Unix sockets connect local processes. A phone will use its own local store and a
 
 Use `meissa machine agents describe` or `meissa machine segments describe` to look up a group. The output contains only the `operations` array, with the same descriptions, fully qualified method names and argument schemas as the full catalog. The other groups are `auth_profiles`, `dialogs` and `directory`. Group names must match exactly.
 
-Use `meissa machine describe` to discover the [Rust SDK methods](../core/src/api.rs), argument schemas, reply variants and available projections. Each operation includes a `description` from the source event's Rust documentation, the event name and its retention policy. For example, `dialogs.send` produces a durable `Message`, while `auth_profiles.refresh_all` dispatches an ephemeral `RefreshAll`. Both JSON Lines modes accept named calls. The `args` object defaults to `{}`. The ID is optional.
+Use `meissa machine describe` to discover the [Rust SDK methods](../core/src/api.rs), argument schemas, reply variants and available projections. Everything about an operation comes from the [schema](../schema/meissa.yaml). Both JSON Lines modes accept named calls. The `args` object defaults to `{}`. The ID is optional.
 
 ```jsonl
 {"id":"1","call":"auth_profiles.add_codex","args":{"name":"work"}}
@@ -79,30 +79,20 @@ For a snapshot, use `meissa machine get auth_profiles`. To follow changes, use `
 Both JSON Lines modes also accept a `request` containing a serialized [SDK request](../core/src/lib.rs). Supply an optional string `id`. The reply carries that ID, `type` equal to `result` and a `reply`, or `type` equal to `error` with an `error` message. A control request cannot also contain chat input. `SendExec` and `DecideExec` use the [dedicated approval flow](#one-shot-exec).
 
 ```jsonl
-{"id":"1","request":{"Register":{"Codex":{"name":"work"}}}}
-{"id":"2","request":{"Profile":{"SignIn":"work"}}}
-{"id":"3","request":{"Profile":{"Refresh":null}}}
+{"id":"1","request":{"AddChatgpt":"work"}}
+{"id":"2","request":{"SignIn":"work"}}
+{"id":"3","request":"CheckProfiles"}
 {"id":"4","request":"List"}
-{"id":"5","request":{"Register":{"Agent":{"name":"writer","provider":"work","instructions":"Be brief."}}}}
-{"id":"6","request":{"ConfigureAgent":["writer",{"Model":"gpt-6.3-astra"}]}}
+{"id":"5","request":{"AddAgent":["writer","work","Be brief."]}}
+{"id":"6","request":{"SetAgentModel":["writer","gpt-6.3-astra"]}}
 {"id":"7","request":{"CreateDialog":"writer"}}
 ```
 
-Authentication and refresh run asynchronously. Wait for sign-in before requesting a refresh. Use `{"request":{"WatchDirectory":true}}` in `--keep-alive` and keep stdin open to receive `{"type":"directory","directory":...}` snapshots without polling. Use `false` to unsubscribe. A one-shot client can query `List` later.
+A request is the name of an [event](../schema/meissa.yaml) and its fields in order. One field stands alone, and an event without fields is just its name.
 
-| Operation | Value of `request` |
-| --- | --- |
-| Claude Code registration | `{"Register":{"Claude":{"name":"review","binary":"claude","home":"/absolute/path","anthropic_profile_name":"team"}}}` |
-| API key by environment suffix | `{"Register":{"OpenAiApiKey":{"name":"api","key_name":"WORK"}}}` |
-| Update one profile | `{"Profile":{"Refresh":"work"}}` |
-| Sign out, rename or delete | `{"Profile":{"SignOut":"work"}}`, `{"Profile":{"Rename":["work","team"]}}`, `{"Profile":{"Delete":"team"}}` |
-| Change future bindings and instructions | `{"ConfigureAgent":["writer",{"Profile":"team"}]}`, `{"ConfigureAgent":["writer",{"Instructions":"Be concise."}]}` |
-| Change the current segment | `{"ConfigureSegment":["DIALOG_ID",{"Profile":"team"}]}` |
-| Reset segment model or instructions | `{"ConfigureSegment":["DIALOG_ID",{"Model":null}]}`, `{"ConfigureSegment":["DIALOG_ID",{"Instructions":""}]}` |
-| Read history or switch agents | `{"History":"DIALOG_ID"}`, `{"SwitchAgent":["DIALOG_ID","reviewer"]}` |
-| Cancel, retry or clear a pause | `{"Cancel":"DIALOG_ID"}`, `{"Retry":"DIALOG_ID"}`, `{"ResumeProvider":"team"}` |
+Authentication and refresh run asynchronously. Wait for sign-in before requesting a refresh. Use `{"request":"WatchDirectory"}` in `--keep-alive` and keep stdin open to receive `{"type":"directory","directory":...}` snapshots without polling. Use `UnwatchDirectory` to unsubscribe. A one-shot client can query `List` later.
 
-Replace `DIALOG_ID` with the UUID returned in `reply.Selected`. A segment profile change shares the committed text history with the selected profile on the next send. It does not resume a stopped dialog. Use the chat format below for streaming answers. A raw `Send` control request returns only the queue receipt.
+A segment profile change shares the committed text history with the selected profile on the next send. It does not resume a stopped dialog. Use the chat format below for streaming answers. A raw `Send` control request returns only the queue receipt.
 
 ### Chat requests
 

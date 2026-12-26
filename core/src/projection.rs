@@ -1,14 +1,14 @@
 //! One dedicated feed can drive multiple independent latest-value subscriptions.
-use crate::{AgentSettings, Directory, MachineClient, ProviderInfo, Update, api};
+use crate::{AgentSettings, Directory, MachineClient, Update, api};
 use anyhow::{Result, bail};
-use dialog_events::{DialogId, Segment};
+use dialog_events::{DialogId, Segment, rows::Profile};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use tokio::sync::watch;
 
 pub struct Observer(watch::Receiver<Directory>);
 
-impl api::Catalog<'_> {
+impl api::DirectoryCalls<'_> {
     /// Subscribe before reading the baseline, keeping interleaved dialog events.
     pub async fn subscribe_with_snapshot(&mut self) -> Result<Directory> {
         self.subscribe().await?;
@@ -31,7 +31,7 @@ impl MachineClient {
                     update = self.next_update() => match update {
                         Ok(Update::Directory(snapshot)) => { tx.send_replace(snapshot); }
                         Ok(Update::Event(_)) => {}
-                        Ok(Update::Rows(_) | Update::Draft(_) | Update::Approval(_)) | Err(_) => break,
+                        Ok(Update::Rows(_) | Update::Views(_) | Update::Draft(_) | Update::Approval(_)) | Err(_) => break,
                     }
                 }
             }
@@ -62,7 +62,7 @@ impl<T: PartialEq> Subscription<T> {
 }
 
 macro_rules! projections {
-    ($($service:ident $method:ident => $field:ident: $ty:ty;)*) => {
+    ($($service:ident $calls:ident $method:ident => $field:ident: $ty:ty;)*) => {
         #[derive(Clone, Copy, Debug, serde::Deserialize)]
         #[serde(rename_all = "snake_case")]
         pub enum Projection { $($service,)* }
@@ -84,7 +84,7 @@ macro_rules! projections {
             json!({ $(stringify!($method): schemars::schema_for!($ty)),* })
         }
         $(
-            impl api::$service<'_> {
+            impl api::$calls<'_> {
                 pub async fn get(&mut self) -> Result<$ty> {
                     Ok(self.0.directory().get().await?.$field)
                 }
@@ -109,8 +109,8 @@ impl Observer {
 }
 
 projections! {
-    AuthProfiles auth_profiles => providers: Vec<ProviderInfo>;
-    Agents agents => agent_settings: BTreeMap<String, AgentSettings>;
-    Dialogs dialogs => dialogs: Vec<(DialogId, Segment)>;
-    Segments segments => segment_settings: BTreeMap<DialogId, AgentSettings>;
+    AuthProfiles AuthProfilesCalls auth_profiles => providers: Vec<Profile>;
+    Agents AgentsCalls agents => agent_settings: BTreeMap<String, AgentSettings>;
+    Dialogs DialogsCalls dialogs => dialogs: Vec<(DialogId, Segment)>;
+    Segments SegmentsCalls segments => segment_settings: BTreeMap<DialogId, AgentSettings>;
 }

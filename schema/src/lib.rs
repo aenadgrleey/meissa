@@ -14,7 +14,9 @@ const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/meissa.yaml");
 #[serde(deny_unknown_fields)]
 pub struct Schema {
     pub tables: IndexMap<Name, Table>,
+    pub views: IndexMap<Name, View>,
     pub events: IndexMap<Name, Event>,
+    pub journal: IndexMap<Name, Record>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -42,6 +44,15 @@ pub enum Load {
     PartsBy(Spanned<Name>),
 }
 
+/// A list without a table of its own.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct View {
+    pub about: String,
+    pub row: String,
+    pub columns: IndexMap<Name, Spanned<Type>>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Event {
@@ -52,13 +63,28 @@ pub struct Event {
     #[serde(default)]
     pub fields: IndexMap<Name, Spanned<Type>>,
     #[serde(default)]
+    pub access: Access,
+    #[serde(default)]
     pub reply: Reply,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum From {
+    /// Any screen.
     Client,
+    /// Only a raw connection.
+    Program,
+}
+
+/// What a connection has to be ready for.
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+pub enum Access {
+    #[default]
+    Control,
+    Streaming,
+    ExecApproval,
+    Rows,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
@@ -68,8 +94,74 @@ pub enum Reply {
     /// With the ID of a message.
     Queued,
     SwitchQueued,
+    /// With the name of a profile.
+    ProviderAdded,
+    /// With the name of an agent.
+    AgentAdded,
+    Directory,
+    /// With the events of a dialog.
+    History,
     #[default]
     Submitted,
+}
+
+/// One kind of record in the journal.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Record {
+    pub kind: RecordKind,
+    #[serde(default = "everyone")]
+    pub to: Vec<Scope>,
+    /// Otherwise it is only shown live.
+    #[serde(default = "yes")]
+    pub saved: bool,
+    #[serde(default)]
+    pub fields: IndexMap<Name, Spanned<Type>>,
+    /// Values without names, instead of `fields`.
+    pub value: Option<Values>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordKind {
+    /// An instruction for Machine.
+    Command,
+    /// Something that has happened.
+    Fact,
+    /// What became of a command.
+    Feedback,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    OwnerMachine,
+    OtherMachines,
+    Remotes,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum Values {
+    Several(Vec<Type>),
+    One(Type),
+}
+
+impl Values {
+    pub fn types(&self) -> &[Type] {
+        match self {
+            Self::One(ty) => std::slice::from_ref(ty),
+            Self::Several(types) => types,
+        }
+    }
+}
+
+fn everyone() -> Vec<Scope> {
+    vec![Scope::OwnerMachine, Scope::Remotes]
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// A name that is safe in Rust and in SQL.
@@ -117,6 +209,8 @@ pub struct Type {
     pub kind: Kind,
     /// Written with a question mark.
     pub optional: bool,
+    /// Written with `[]`.
+    pub many: bool,
 }
 
 #[derive(Deserialize)]
@@ -133,6 +227,10 @@ pub enum Kind {
     Bool,
     /// A position in the journal of Machine.
     Event,
+    Number,
+    /// A number that is not negative.
+    Count,
+    Path,
     /// `table.id`
     Row(String),
     /// One of these words.
@@ -152,15 +250,23 @@ impl TryFrom<Written> for Type {
                 return Ok(Self {
                     kind: Kind::OneOf(words.collect::<Result<_, _>>()?),
                     optional: false,
+                    many: false,
                 });
             }
         };
-        let bare = text.strip_suffix('?');
-        let kind = match bare.unwrap_or(&text) {
+        let (bare, optional, many) = match (text.strip_suffix('?'), text.strip_suffix("[]")) {
+            (Some(bare), _) => (bare, true, false),
+            (_, Some(bare)) => (bare, false, true),
+            _ => (text.as_str(), false, false),
+        };
+        let kind = match bare {
             "id" => Kind::Id,
             "text" => Kind::Text,
             "bool" => Kind::Bool,
             "event" => Kind::Event,
+            "number" => Kind::Number,
+            "count" => Kind::Count,
+            "path" => Kind::Path,
             other if other.starts_with(|c: char| c.is_ascii_uppercase()) => {
                 syn::parse_str::<syn::Ident>(other).map_err(|_| "not a type name")?;
                 Kind::Rust(other.into())
@@ -169,14 +275,15 @@ impl TryFrom<Written> for Type {
                 Some(table) => Kind::Row(table.into()),
                 None => {
                     return Err(format!(
-                        "unknown type `{other}`, expected id, text, bool, event or TABLE.id"
+                        "unknown type `{other}`, expected id, text, bool, number, count, path, event or TABLE.id"
                     ));
                 }
             },
         };
         Ok(Self {
             kind,
-            optional: bare.is_some(),
+            optional,
+            many,
         })
     }
 }
@@ -224,7 +331,36 @@ impl Schema {
                     return Err(at(ty, &format!("`{}` is added by itself", column.0)));
                 }
                 self.check_type(ty)?;
+                if ty.value.many || matches!(ty.value.kind, Kind::Count | Kind::Path) {
+                    return Err(at(ty, "a table cannot store this type yet"));
+                }
             }
+        }
+        for view in self.views.values() {
+            for ty in view.columns.values() {
+                if matches!(ty.value.kind, Kind::OneOf(_)) {
+                    return Err(at(ty, "only tables can have this type so far"));
+                }
+                self.check_type(ty)?;
+            }
+        }
+        for (name, record) in &self.journal {
+            let problem = if record.to.is_empty() {
+                "needs someone in `to`"
+            } else if (1..record.to.len()).any(|at| record.to[at..].contains(&record.to[at - 1])) {
+                "names the same receiver twice"
+            } else if record.value.is_some() && !record.fields.is_empty() {
+                "has both `value` and `fields`"
+            } else {
+                continue;
+            };
+            return Err(format!("journal record `{}` {problem}", name.0));
+        }
+        for ty in self.journal.values().flat_map(|r| r.fields.values()) {
+            if matches!(ty.value.kind, Kind::OneOf(_)) {
+                return Err(at(ty, "only tables can have this type so far"));
+            }
+            self.check_type(ty)?;
         }
         let mut calls = std::collections::HashSet::new();
         for event in self.events.values() {
@@ -233,8 +369,8 @@ impl Schema {
                 return Err(at(&event.call, "another event has this call"));
             }
             for ty in event.fields.values() {
-                if matches!(ty.value.kind, Kind::OneOf(_) | Kind::Rust(_)) {
-                    return Err(at(ty, "only columns can have this type so far"));
+                if matches!(ty.value.kind, Kind::OneOf(_)) {
+                    return Err(at(ty, "only tables can have this type so far"));
                 }
                 self.check_type(ty)?;
             }
@@ -256,22 +392,19 @@ fn at<T>(value: &Spanned<T>, problem: &str) -> String {
     format!("line {}: {problem}", value.referenced.line())
 }
 
-/// Call this from `build.rs`, then include `schema.rs` from `OUT_DIR`.
-pub fn build(part: fn(&Schema) -> TokenStream) {
+/// Call this from `build.rs`, then include the file from `OUT_DIR`.
+pub fn build(file: &str, part: fn(&Schema) -> TokenStream) {
     println!("cargo::rerun-if-changed={FILE}");
     let made = std::fs::read_to_string(FILE)
         .map_err(|e| e.to_string())
         .and_then(|text| text.parse())
         .and_then(|schema| rust::format(part(&schema)));
     let out = std::env::var_os("OUT_DIR").expect("run this from build.rs");
-    let result = made.and_then(|code| {
-        std::fs::write(Path::new(&out).join("schema.rs"), code).map_err(|e| e.to_string())
-    });
-    if let Err(error) = result {
-        println!(
-            "cargo::error=meissa.yaml: {}",
-            error.replace('\n', "\ncargo::error=")
-        );
+    let path = Path::new(&out).join(file);
+    if let Err(error) = made.and_then(|code| std::fs::write(path, code).map_err(|e| e.to_string()))
+    {
+        let error = error.replace('\n', "\ncargo::error=");
+        println!("cargo::error=meissa.yaml: {error}");
     }
 }
 

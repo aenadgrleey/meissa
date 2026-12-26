@@ -4,9 +4,9 @@ use crate::{Channel, Connection};
 use anyhow::{Context, Result, bail};
 use dialog_events::{
     DialogId, EventId,
-    rows::{Draft, Key, Message, MessageKind, MessageStatus, WAITING},
+    rows::{Draft, Key, Message, MessageKind, MessageStatus, Views, WAITING},
 };
-use meissa_core::{Directory, Interaction, MachineClient, Reply, Update};
+use meissa_core::{Interaction, MachineClient, Reply, Update};
 use meissa_remote_store::Store;
 use std::{
     collections::HashMap,
@@ -30,7 +30,7 @@ pub(crate) enum Request {
 /// What the rest of the client reads. It never waits for the network.
 pub(crate) struct State {
     pub store: Store,
-    pub directory: Option<Directory>,
+    pub views: Views,
     pub connection: Connection,
     drafts: HashMap<DialogId, (EventId, String)>,
     /// How many rows each open window shows, by dialog.
@@ -49,7 +49,7 @@ impl Shared {
         Self {
             state: Mutex::new(State {
                 store,
-                directory: None,
+                views: Views::default(),
                 connection: Connection::Offline("Not connected yet".into()),
                 drafts: HashMap::new(),
                 windows: HashMap::new(),
@@ -93,15 +93,6 @@ impl Handle {
         let (reply, answer) = oneshot::channel();
         self.send(Request::Call(interaction, reply));
         answer.await.context("Meissa client stopped")?
-    }
-
-    /// Call for the effect. Some replies bring the settings along.
-    pub async fn run(&self, interaction: Interaction) -> Result<()> {
-        if let Reply::Directory(directory) = self.call(interaction).await? {
-            self.state().directory = Some(directory);
-            self.0.shared.changes.send_replace(());
-        }
-        Ok(())
     }
 
     /// Bring a dialog or the lists up to date. Offline nothing happens.
@@ -202,9 +193,11 @@ impl State {
                 }
             }
             Update::Draft(draft) => self.extend(draft)?,
-            Update::Directory(directory) => self.directory = Some(directory),
+            Update::Views(views) => {
+                self.views.update(views);
+            }
             // Sent before this connection asked for rows. The rows include it.
-            Update::Event(_) => {}
+            Update::Event(_) | Update::Directory(_) => {}
             Update::Approval(_) => bail!("Unexpected approval request"),
         }
         Ok(())
@@ -288,11 +281,9 @@ impl Worker {
         };
         let known = self.shared.state().store.known()?;
         link.rows().sync(known).await?;
-        let directory = link.directory().subscribe_with_snapshot().await?;
         {
             // From here on missing rows are loading, not out of reach.
             let mut state = self.shared.state();
-            state.directory = Some(directory);
             state.connection = Connection::Online;
         }
         self.absorb(&mut link)?;
@@ -418,15 +409,10 @@ impl Worker {
         Ok(())
     }
 
-    /// The new dialogs come as rows, before the reply.
+    /// Whatever has changed comes before the reply. The reply is not needed.
     async fn lists(&self, link: &mut MachineClient) -> Result<()> {
-        let reply = link.dispatch(Interaction::List).await;
-        self.absorb(link)?;
-        if let Reply::Directory(directory) = reply? {
-            self.shared.state().directory = Some(directory);
-            self.shared.changes.send_replace(());
-        }
-        Ok(())
+        link.directory().get().await?;
+        self.absorb(link)
     }
 
     /// Following again is a cheap way to get everything Machine has by now.

@@ -305,7 +305,7 @@ pub async fn run(mut client: MachineClient, once: bool) -> Result<()> {
             update = client.next_update() => match update? {
                 Update::Event(event) => failed |= observe(&mut pending,event)?,
                 Update::Directory(list) => emit(json!({"type":"directory","directory":list}))?,
-                Update::Rows(_) | Update::Draft(_) => bail!("Unexpected rows"),
+                Update::Rows(_) | Update::Views(_) | Update::Draft(_) => bail!("Unexpected rows"),
                 Update::Approval(prompt) => review(&mut client,&pending,prompt,&mut rx).await?,
             },
             line = rx.recv(), if !eof => {

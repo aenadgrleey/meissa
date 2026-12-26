@@ -1,6 +1,8 @@
 //! What a Remote stores and shows. Machine sends finished rows, so a Remote
 //! never works out a dialog from events.
-use crate::{DialogId, EventId, FailureReason, ProviderErrorKind, RejectionReason};
+use crate::{
+    AuthProfileState, DialogId, EventId, FailureReason, ProviderErrorKind, RejectionReason,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -68,6 +70,9 @@ pub enum Notice {
         retry_at: Option<i64>,
     },
 }
+
+/// Why a profile sends nothing, and until when in Unix seconds.
+pub type Pause = (ProviderErrorKind, Option<i64>);
 
 include!(concat!(env!("OUT_DIR"), "/schema.rs"));
 

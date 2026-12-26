@@ -2,7 +2,7 @@ use crate::{Directory, ExecPrompt, Interaction, Reply};
 use anyhow::{Context, Result, bail, ensure};
 use dialog_events::{
     DialogEvent, Envelope, Publication,
-    rows::{Batch, Draft},
+    rows::{Batch, Draft, Views},
 };
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -28,6 +28,7 @@ pub enum Frame<T = DialogEvent> {
     Approval(ExecPrompt),
     Directory(Directory),
     Rows(Batch),
+    Views(Views),
     Draft(Draft),
 }
 
@@ -36,6 +37,7 @@ pub enum Update {
     Approval(ExecPrompt),
     Directory(Directory),
     Rows(Batch),
+    Views(Views),
     Draft(Draft),
 }
 
@@ -46,6 +48,7 @@ impl Frame {
             Self::Approval(prompt) => Update::Approval(prompt),
             Self::Directory(list) => Update::Directory(list),
             Self::Rows(batch) => Update::Rows(batch),
+            Self::Views(views) => Update::Views(views),
             Self::Draft(draft) => Update::Draft(draft),
             Self::Ready { .. } | Self::Result(_) => bail!("Unexpected Meissa reply"),
         })
@@ -251,8 +254,8 @@ mod tests {
 
         // Wait for delivery, then drop the caller before the peer can reply.
         tokio::select! {
-            request = peer.read() => assert!(matches!(request?, Some(Interaction::WatchDirectory(true)))),
-            _ = client.dispatch(Interaction::WatchDirectory(true)) => panic!("No reply was sent"),
+            request = peer.read() => assert!(matches!(request?, Some(Interaction::WatchDirectory))),
+            _ = client.dispatch(Interaction::WatchDirectory) => panic!("No reply was sent"),
         }
         let _ = peer.write(Frame::Result(Ok(Reply::Submitted))).await;
         let error = client.dispatch(Interaction::List).await.unwrap_err();

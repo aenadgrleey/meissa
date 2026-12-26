@@ -2,15 +2,14 @@
 use anyhow::{Context, Result, ensure};
 use dialog_orchestrator::{
     AgentRegistry, AuthAction, Envelope, Event, MachineStore, ProviderAvailability, ProviderConfig,
-    ProviderRegistry, Retention, Segment,
+    ProviderRegistry, Segment,
 };
 use dialog_orchestrator::{Approval, Drafts, ExecRegistration, Recipient, RowReader};
 use meissa_core::{
-    Directory, Frame, Interaction, MachineInput, ProviderInfo, Reply, ServerConnection,
-    SessionEvent, Setting,
+    Directory, ExecPrompt, Frame, Handler, ServerConnection, Setting, Turn,
+    rows::{Agent, DialogSettings, Draft, Held, Key, Known, Profile, Views},
 };
-use meissa_core::{ExecPrompt, rows::Draft};
-use std::collections::HashMap;
+use std::{collections::HashMap, path::PathBuf};
 use tokio::sync::mpsc;
 use tokio::sync::{broadcast, watch};
 use uuid::Uuid;
@@ -37,6 +36,10 @@ struct Rows {
     reader: RowReader,
     /// How much of each unfinished answer has been sent.
     drafts: HashMap<Uuid, (Uuid, usize)>,
+    /// What was sent last.
+    views: Views,
+    /// Something in the views may have changed.
+    stale: bool,
 }
 
 impl Session {
@@ -66,6 +69,35 @@ impl Session {
         Ok(!self.agents.list()?.is_empty())
     }
 
+    fn views(&self) -> Result<Views> {
+        let now = self.directory()?;
+        let agents = now.agent_settings.into_iter();
+        let dialogs = now.segment_settings.into_iter();
+        Ok(Views {
+            agents: Some(
+                agents
+                    .map(|(name, own)| Agent {
+                        name,
+                        profile: own.profile,
+                        model: own.model,
+                        instructions: own.instructions,
+                    })
+                    .collect(),
+            ),
+            dialog_settings: Some(
+                dialogs
+                    .map(|(dialog, own)| DialogSettings {
+                        dialog,
+                        profile: own.profile,
+                        model: own.model,
+                        instructions: own.instructions,
+                    })
+                    .collect(),
+            ),
+            profiles: Some(now.providers),
+        })
+    }
+
     fn directory(&self) -> Result<Directory> {
         let mut availability = ProviderAvailability::default();
         let mut dialogs = Vec::new();
@@ -85,7 +117,7 @@ impl Session {
         for auth in self.store.projections().auth_profiles()? {
             let name = auth.name.clone();
             let config = self.providers.get(&name)?;
-            providers.push(ProviderInfo {
+            providers.push(Profile {
                 paused: availability.get(&auth.profile_id).cloned(),
                 refreshing: self.store.refreshing(&auth.profile_id),
                 auth,
@@ -120,210 +152,30 @@ impl Session {
         })
     }
 
-    fn dispatch(&mut self, interaction: Interaction) -> Result<Reply> {
-        match interaction.into_event() {
-            MachineInput::Dialog(dialog, event) => {
-                let receipt = match &event {
-                    Event::Created(_) => Reply::Selected(dialog),
-                    Event::Message(id, _) => Reply::Queued(*id),
-                    Event::Switch(_) => Reply::SwitchQueued,
-                    _ => Reply::Submitted,
-                };
-                // MachineStore checks kind, target and retention before committing.
-                self.store.append(dialog, event)?;
-                Ok(receipt)
-            }
-            MachineInput::Session(event) => {
-                ensure!(
-                    event.retention() == Retention::Ephemeral,
-                    "Expected a session event"
-                );
-                self.handle_session(event)
-            }
-        }
+    fn queue_auth(&self, name: Option<&str>, action: AuthAction) -> Result<Directory> {
+        self.store.request_auth(name, action)?;
+        self.directory()
     }
 
-    fn handle_session(&mut self, event: SessionEvent) -> Result<Reply> {
-        use SessionEvent::*;
-        match event {
-            AddClaude {
-                name,
-                binary,
-                home,
-                anthropic_profile_name,
-            } => {
-                self.providers.add(
-                    &name,
-                    ProviderConfig::Claude {
-                        binary,
-                        home,
-                        anthropic_profile_name,
-                    },
-                )?;
-                return Ok(Reply::ProviderAdded(name));
-            }
-            AddApiKey { name, key_name } => {
-                self.providers
-                    .add(&name, ProviderConfig::OpenAiApiKey { key_name })?;
-                return Ok(Reply::ProviderAdded(name));
-            }
-            AddCodex { name } => {
-                self.providers.add(
-                    &name,
-                    ProviderConfig::OpenAi {
-                        account: Some(Uuid::new_v4().to_string()),
-                    },
-                )?;
-                return Ok(Reply::ProviderAdded(name));
-            }
-            AddOpenAi { name, account } => {
-                self.providers
-                    .add(&name, ProviderConfig::OpenAi { account })?;
-                return Ok(Reply::ProviderAdded(name));
-            }
-            AddAgent {
-                name,
-                provider,
-                instructions,
-            } => {
-                self.providers.get(&provider)?;
-                self.agents.add(&name, &provider, &instructions)?;
-                return Ok(Reply::AgentAdded(name));
-            }
-            Refresh { name } => self.store.request_auth(Some(&name), AuthAction::Refresh)?,
-            RefreshAll => self.store.request_auth(None, AuthAction::Refresh)?,
-            SignIn { name } => self.store.request_auth(Some(&name), AuthAction::SignIn)?,
-            SignOut { name } => self.store.request_auth(Some(&name), AuthAction::SignOut)?,
-            Rename { name, new_name } => self.providers.rename(&name, &new_name)?,
-            Delete { name } => self.providers.delete(&name)?,
-            SetAgentProfile { agent, profile } => {
-                self.agents.configure(&agent, Setting::Profile(profile))?
-            }
-            SetAgentModel { agent, model } => {
-                self.agents.configure(&agent, Setting::Model(model))?
-            }
-            SetAgentInstructions {
-                agent,
-                instructions,
-            } => self
-                .agents
-                .configure(&agent, Setting::Instructions(instructions))?,
-            SetSegmentProfile { dialog, profile } => self
-                .agents
-                .configure_segment(dialog, Setting::Profile(profile))?,
-            SetSegmentModel { dialog, model } => self
-                .agents
-                .configure_segment(dialog, Setting::Model(model))?,
-            SetSegmentInstructions {
-                dialog,
-                instructions,
-            } => self
-                .agents
-                .configure_segment(dialog, Setting::Instructions(instructions))?,
-            Subscribe | Unsubscribe => {
-                self.watching = matches!(event, Subscribe);
-                return Ok(Reply::Submitted);
-            }
-            List => {}
-            WithHistory { agent, turns } => {
-                let id = Uuid::new_v4();
-                let segment = Segment {
-                    id: Uuid::new_v4(),
-                    agent,
-                };
-                let context = turns
-                    .into_iter()
-                    .map(|turn| (turn.user, turn.assistant))
-                    .collect::<Vec<_>>();
-                self.store.create_with_context(id, segment, &context)?;
-                return Ok(Reply::Selected(id));
-            }
-            History { dialog: id } => {
-                ensure!(self.store.projections().has_dialog(id)?, "Unknown dialog");
-                let through = *self.changes.borrow();
-                let mut after = 0;
-                let mut events = Vec::new();
-                loop {
-                    let page = self.store.journal().dialog_page(id, after, through, 256)?;
-                    let Some(last) = page.last() else { break };
-                    after = last.seq;
-                    events.extend(
-                        page.into_iter()
-                            .filter(|r| r.envelope.for_publication(self.recipient).is_some())
-                            .map(|r| r.envelope.event),
-                    );
-                    if after == through {
-                        break;
-                    }
-                }
-                return Ok(Reply::History(events));
-            }
-            SendExec {
-                dialog: id,
-                text,
-                cwd,
-            } => {
-                ensure!(
-                    self.registration.is_none(),
-                    "Only one exec request per connection"
-                );
-                let registration =
-                    self.store
-                        .send_with_exec(id, text, cwd, self.prompts.clone())?;
-                let message = registration.message;
-                self.registration = Some(registration);
-                return Ok(Reply::Queued(message));
-            }
-            DecideExec { call: id, allow } => {
-                let approval = self
-                    .pending
-                    .take_if(|p| p.id == id)
-                    .context("No matching exec request")?;
-                ensure!(
-                    approval.decision.send(allow).is_ok(),
-                    "Exec request expired"
-                );
-                return Ok(Reply::Submitted);
-            }
-            SyncRows { known } => {
-                ensure!(self.rows.is_none(), "Rows are already on");
-                self.rows = Some(Rows {
-                    reader: RowReader::new(known),
-                    drafts: HashMap::new(),
-                });
-                return Ok(Reply::Submitted);
-            }
-            FollowDialog { dialog, held } => {
-                ensure!(
-                    self.store.projections().has_dialog(dialog)?,
-                    "Unknown dialog"
-                );
-                self.reader()?.follow(dialog, held);
-                return Ok(Reply::Submitted);
-            }
-            LeaveDialog { dialog } => {
-                self.reader()?.leave(dialog);
-                return Ok(Reply::Submitted);
-            }
-            LoadOlder {
-                dialog,
-                below,
-                limit,
-            } => {
-                self.reader()?.older(dialog, below, limit)?;
-                return Ok(Reply::Submitted);
-            }
-            CancelAnswer { dialog: id, start } => {
-                self.store.cancel_answer(id, start)?;
-                return Ok(Reply::Submitted);
-            }
-        }
-        Ok(Reply::Directory(self.directory()?))
+    fn set(&self, dialog: Uuid, setting: Setting) -> Result<Directory> {
+        self.agents.configure_segment(dialog, setting)?;
+        self.directory()
+    }
+
+    fn set_agent(&self, agent: &str, setting: Setting) -> Result<Directory> {
+        self.agents.configure(agent, setting)?;
+        self.directory()
     }
 
     fn reader(&mut self) -> Result<&mut RowReader> {
         let rows = self.rows.as_mut().context("Turn rows on first")?;
         Ok(&mut rows.reader)
+    }
+
+    fn views_changed(&mut self) {
+        if let Some(rows) = &mut self.rows {
+            rows.stale = true;
+        }
     }
 
     /// Drafts are read before the rows and sent after them. So the start of
@@ -355,6 +207,14 @@ impl Session {
         if let Some(batch) = self.store.projections().changes(&mut rows.reader)? {
             socket.write(Frame::Rows(batch)).await?;
         }
+        if std::mem::take(&mut rows.stale) {
+            let now = self.views()?;
+            let rows = self.rows.as_mut().context("Turn rows on first")?;
+            let changed = rows.views.update(now);
+            if changed != Views::default() {
+                socket.write(Frame::Views(changed)).await?;
+            }
+        }
         for draft in drafts {
             socket.write(Frame::Draft(draft)).await?;
         }
@@ -373,13 +233,18 @@ impl Session {
             tokio::select! {
                 command = socket.read() => {
                     let Some(op) = command? else { return Ok(()) };
-                    let result = self.dispatch(op).map_err(|e| e.to_string());
+                    let result = self.handle(op).map_err(|e| e.to_string());
+                    self.views_changed();
                     self.send_rows(&mut socket).await?;
                     socket.write(Frame::<Event>::Result(result)).await?;
                 }
-                changed = directory.changed(), if self.watching => {
+                changed = directory.changed(), if self.watching || self.rows.is_some() => {
                     changed?;
-                    socket.write(Frame::<Event>::Directory(self.directory()?)).await?;
+                    self.views_changed();
+                    self.send_rows(&mut socket).await?;
+                    if self.watching {
+                        socket.write(Frame::<Event>::Directory(self.directory()?)).await?;
+                    }
                 }
                 Some(prompt) = prompts.recv() => {
                     self.read_pending(&mut socket).await?;
@@ -422,6 +287,9 @@ impl Session {
                 self.seen = record.seq;
             }
         }
+        if changed {
+            self.views_changed();
+        }
         self.send_rows(socket).await?;
         if changed && self.watching {
             socket
@@ -447,6 +315,240 @@ impl Session {
     }
 }
 
+impl Handler for Session {
+    fn create_dialog(&mut self, agent: String) -> Result<Uuid> {
+        let id = Uuid::new_v4();
+        self.store.append(id, Event::Created(segment(agent)))?;
+        Ok(id)
+    }
+
+    fn send(&mut self, dialog: Uuid, text: String) -> Result<Uuid> {
+        let id = Uuid::new_v4();
+        self.store.append(dialog, Event::Message(id, text))?;
+        Ok(id)
+    }
+
+    fn switch_agent(&mut self, dialog: Uuid, agent: String) -> Result<()> {
+        self.store.append(dialog, Event::Switch(segment(agent)))?;
+        Ok(())
+    }
+
+    fn cancel(&mut self, dialog: Uuid) -> Result<()> {
+        self.store.append(dialog, Event::Cancel)?;
+        Ok(())
+    }
+
+    fn retry(&mut self, dialog: Uuid) -> Result<()> {
+        self.store.append(dialog, Event::Retry)?;
+        Ok(())
+    }
+
+    fn set_profile(&mut self, dialog: Uuid, profile: String) -> Result<Directory> {
+        self.set(dialog, Setting::Profile(profile))
+    }
+
+    fn set_model(&mut self, dialog: Uuid, model: Option<String>) -> Result<Directory> {
+        self.set(dialog, Setting::Model(model))
+    }
+
+    fn set_instructions(&mut self, dialog: Uuid, text: String) -> Result<Directory> {
+        self.set(dialog, Setting::Instructions(text))
+    }
+
+    fn add_agent(&mut self, name: String, profile: String, text: String) -> Result<String> {
+        self.providers.get(&profile)?;
+        self.agents.add(&name, &profile, &text)?;
+        Ok(name)
+    }
+
+    fn set_agent_profile(&mut self, agent: String, profile: String) -> Result<Directory> {
+        self.set_agent(&agent, Setting::Profile(profile))
+    }
+
+    fn set_agent_model(&mut self, agent: String, model: Option<String>) -> Result<Directory> {
+        self.set_agent(&agent, Setting::Model(model))
+    }
+
+    fn set_agent_instructions(&mut self, agent: String, text: String) -> Result<Directory> {
+        self.set_agent(&agent, Setting::Instructions(text))
+    }
+
+    fn add_chatgpt(&mut self, name: String) -> Result<String> {
+        let account = Some(Uuid::new_v4().to_string());
+        self.add_openai(name, account)
+    }
+
+    fn add_openai(&mut self, name: String, account: Option<String>) -> Result<String> {
+        self.providers
+            .add(&name, ProviderConfig::OpenAi { account })?;
+        Ok(name)
+    }
+
+    fn add_api_key(&mut self, name: String, key_name: String) -> Result<String> {
+        self.providers
+            .add(&name, ProviderConfig::OpenAiApiKey { key_name })?;
+        Ok(name)
+    }
+
+    fn add_claude(
+        &mut self,
+        name: String,
+        binary: PathBuf,
+        home: PathBuf,
+        anthropic_profile_name: Option<String>,
+    ) -> Result<String> {
+        let config = ProviderConfig::Claude {
+            binary,
+            home,
+            anthropic_profile_name,
+        };
+        self.providers.add(&name, config)?;
+        Ok(name)
+    }
+
+    fn sign_in(&mut self, name: String) -> Result<Directory> {
+        self.queue_auth(Some(&name), AuthAction::SignIn)
+    }
+
+    fn sign_out(&mut self, name: String) -> Result<Directory> {
+        self.queue_auth(Some(&name), AuthAction::SignOut)
+    }
+
+    fn check_profile(&mut self, name: String) -> Result<Directory> {
+        self.queue_auth(Some(&name), AuthAction::Refresh)
+    }
+
+    fn check_profiles(&mut self) -> Result<Directory> {
+        self.queue_auth(None, AuthAction::Refresh)
+    }
+
+    fn rename_profile(&mut self, name: String, new_name: String) -> Result<Directory> {
+        self.providers.rename(&name, &new_name)?;
+        self.directory()
+    }
+
+    fn delete_profile(&mut self, name: String) -> Result<Directory> {
+        self.providers.delete(&name)?;
+        self.directory()
+    }
+
+    fn resume_profile(&mut self, name: String) -> Result<()> {
+        self.store
+            .append(Uuid::nil(), Event::ResumeProvider(name))?;
+        Ok(())
+    }
+
+    fn list(&mut self) -> Result<Directory> {
+        self.directory()
+    }
+
+    fn watch_directory(&mut self) -> Result<()> {
+        self.watching = true;
+        Ok(())
+    }
+
+    fn unwatch_directory(&mut self) -> Result<()> {
+        self.watching = false;
+        Ok(())
+    }
+
+    fn create_with_history(&mut self, agent: String, turns: Vec<Turn>) -> Result<Uuid> {
+        let id = Uuid::new_v4();
+        let turns = turns.into_iter().map(|turn| (turn.user, turn.assistant));
+        let context = turns.collect::<Vec<_>>();
+        self.store
+            .create_with_context(id, segment(agent), &context)?;
+        Ok(id)
+    }
+
+    fn history(&mut self, dialog: Uuid) -> Result<Vec<Event>> {
+        ensure!(
+            self.store.projections().has_dialog(dialog)?,
+            "Unknown dialog"
+        );
+        let through = *self.changes.borrow();
+        let mut after = 0;
+        let mut events = Vec::new();
+        while after != through {
+            let journal = self.store.journal();
+            let page = journal.dialog_page(dialog, after, through, 256)?;
+            let Some(last) = page.last() else { break };
+            after = last.seq;
+            events.extend(
+                page.into_iter()
+                    .filter(|r| r.envelope.for_publication(self.recipient).is_some())
+                    .map(|r| r.envelope.event),
+            );
+        }
+        Ok(events)
+    }
+
+    fn send_exec(&mut self, dialog: Uuid, text: String, cwd: PathBuf) -> Result<Uuid> {
+        ensure!(
+            self.registration.is_none(),
+            "Only one exec request per connection"
+        );
+        let prompts = self.prompts.clone();
+        let registration = self.store.send_with_exec(dialog, text, cwd, prompts)?;
+        let message = registration.message;
+        self.registration = Some(registration);
+        Ok(message)
+    }
+
+    fn decide_exec(&mut self, call: Uuid, allow: bool) -> Result<()> {
+        let approval = self
+            .pending
+            .take_if(|p| p.id == call)
+            .context("No matching exec request")?;
+        ensure!(
+            approval.decision.send(allow).is_ok(),
+            "Exec request expired"
+        );
+        Ok(())
+    }
+
+    fn cancel_answer(&mut self, dialog: Uuid, start: Uuid) -> Result<()> {
+        self.store.cancel_answer(dialog, start)?;
+        Ok(())
+    }
+
+    fn sync_rows(&mut self, known: Option<Known>) -> Result<()> {
+        ensure!(self.rows.is_none(), "Rows are already on");
+        self.rows = Some(Rows {
+            reader: RowReader::new(known),
+            drafts: HashMap::new(),
+            views: Views::default(),
+            stale: true,
+        });
+        Ok(())
+    }
+
+    fn follow_dialog(&mut self, dialog: Uuid, held: Option<Held>) -> Result<()> {
+        ensure!(
+            self.store.projections().has_dialog(dialog)?,
+            "Unknown dialog"
+        );
+        self.reader()?.follow(dialog, held);
+        Ok(())
+    }
+
+    fn leave_dialog(&mut self, dialog: Uuid) -> Result<()> {
+        self.reader()?.leave(dialog);
+        Ok(())
+    }
+
+    fn load_older(&mut self, dialog: Uuid, below: Key, limit: u32) -> Result<()> {
+        self.reader()?.older(dialog, below, limit)
+    }
+}
+
+fn segment(agent: String) -> Segment {
+    Segment {
+        id: Uuid::new_v4(),
+        agent,
+    }
+}
+
 async fn publish(
     socket: &mut ServerConnection,
     recipient: Recipient,
@@ -461,7 +563,7 @@ async fn publish(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use meissa_core::Connection;
+    use meissa_core::{Connection, Interaction, Reply};
 
     #[tokio::test]
     async fn dispatch_journals_only_the_durable_command() -> Result<()> {
@@ -474,7 +576,7 @@ mod tests {
             .providers
             .add("local", ProviderConfig::OpenAi { account: None })?;
         session.agents.add("writer", "local", "")?;
-        let Reply::Selected(id) = session.dispatch(Interaction::CreateDialog("writer".into()))?
+        let Reply::Selected(id) = session.handle(Interaction::CreateDialog("writer".into()))?
         else {
             anyhow::bail!("Expected a selected dialog");
         };
@@ -484,11 +586,10 @@ mod tests {
             "auth_profiles.refresh_all",
             "directory.subscribe",
         ] {
-            session.dispatch(Interaction::from_call(method, Default::default())?)?;
+            session.handle(Interaction::from_call(method, Default::default())?)?;
         }
         assert!(store.journal().since(before)?.is_empty());
-        let Reply::Queued(message) = session.dispatch(Interaction::Send(id, "hello".into()))?
-        else {
+        let Reply::Queued(message) = session.handle(Interaction::Send(id, "hello".into()))? else {
             anyhow::bail!("Expected a receipt");
         };
         let rows = store.journal().since(before)?;
@@ -515,8 +616,7 @@ mod tests {
             .add("local", ProviderConfig::OpenAi { account: None })?;
         client.agents.add("writer", "local", "")?;
         let mut create = || -> Result<Uuid> {
-            let Reply::Selected(id) =
-                client.dispatch(Interaction::CreateDialog("writer".into()))?
+            let Reply::Selected(id) = client.handle(Interaction::CreateDialog("writer".into()))?
             else {
                 anyhow::bail!("Expected a selected dialog");
             };
@@ -525,19 +625,15 @@ mod tests {
         let a = create()?;
         let b = create()?;
         for i in 0..260 {
-            client.dispatch(Interaction::Send(a, i.to_string()))?;
+            client.handle(Interaction::Send(a, i.to_string()))?;
         }
-        client.dispatch(Interaction::Send(b, "private to B".into()))?;
+        client.handle(Interaction::Send(b, "private to B".into()))?;
         let boundary = *store.subscribe().borrow();
-        client.dispatch(Interaction::Send(a, "later".into()))?;
+        client.handle(Interaction::Send(a, "later".into()))?;
         assert_eq!(store.journal().dialog_page(a, 0, boundary, 500)?.len(), 261);
-        assert!(client.dispatch(Interaction::History(Uuid::nil())).is_err());
-        assert!(
-            client
-                .dispatch(Interaction::History(Uuid::new_v4()))
-                .is_err()
-        );
-        let Reply::History(items) = client.dispatch(Interaction::History(a))? else {
+        assert!(client.handle(Interaction::History(Uuid::nil())).is_err());
+        assert!(client.handle(Interaction::History(Uuid::new_v4())).is_err());
+        let Reply::History(items) = client.handle(Interaction::History(a))? else {
             anyhow::bail!("Expected history");
         };
         assert_eq!(items.len(), 262);

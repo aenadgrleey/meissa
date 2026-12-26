@@ -1,3 +1,5 @@
+use meissa_schema::{build, rust};
+
 fn main() {
-    meissa_schema::build(meissa_schema::rust::machine);
+    build("schema.rs", rust::machine);
 }

@@ -1,4 +1,4 @@
-# What Meissa stores and what a client can ask for.
+# What Meissa stores, what can be asked of it and what it writes down.
 # The build generates Rust from this file. See README.md for the format.
 
 tables:
@@ -41,6 +41,40 @@ tables:
     private:
       answer: event?      # the answer that closed a message, an answer points to itself
 
+# Small lists that Machine puts together from several places. A client gets a
+# new list whenever something in it has changed.
+views:
+  agents:
+    about: Every agent with its settings for segments that start later.
+    row: Agent
+    columns:
+      name: text
+      profile: text?      # none if the profile was deleted
+      model: text?
+      instructions: text
+
+  dialog_settings:
+    about: The settings of the current segment of every dialog.
+    row: DialogSettings
+    columns:
+      dialog: dialogs.id
+      profile: text?
+      model: text?
+      instructions: text
+
+  profiles:
+    about: Accounts and API keys the agents run on. Credentials stay on Machine.
+    row: Profile
+    columns:
+      name: text
+      openai: bool        # otherwise Claude Code
+      account: text?
+      auth: AuthProfileState
+      refreshing: bool
+      paused: Pause?
+
+# What can be asked of Machine. An event from a client becomes a method of the
+# actor. One from a program works only over a raw connection.
 events:
   create_dialog:
     from: client
@@ -74,3 +108,246 @@ events:
     about: Retry blocked work or check uncertain delivery without resending the pending request.
     call: dialogs.retry
     fields: { dialog: dialogs.id }
+
+  set_profile:
+    from: client
+    about: Change the active segment's profile. The new profile receives the dialog context on the next send.
+    call: segments.set_profile
+    fields: { dialog: dialogs.id, profile: text }
+    reply: Directory
+
+  set_model:
+    from: client
+    about: Set the model for the active segment or clear its model override.
+    call: segments.set_model
+    fields: { dialog: dialogs.id, model: text? }
+    reply: Directory
+
+  set_instructions:
+    from: client
+    about: Replace the instructions for the active segment without changing the agent defaults.
+    call: segments.set_instructions
+    fields: { dialog: dialogs.id, instructions: text }
+    reply: Directory
+
+  add_agent:
+    from: client
+    about: Create an agent with a default profile and instructions for new segments.
+    call: agents.add
+    fields: { name: text, provider: text, instructions: text }
+    reply: AgentAdded
+
+  set_agent_profile:
+    from: client
+    about: Set the default profile for future segments and repair missing bindings for this agent.
+    call: agents.set_profile
+    fields: { agent: text, profile: text }
+    reply: Directory
+
+  set_agent_model:
+    from: client
+    about: Set the model for future segments or clear the override to use the provider default.
+    call: agents.set_model
+    fields: { agent: text, model: text? }
+    reply: Directory
+
+  set_agent_instructions:
+    from: client
+    about: Replace the agent's default instructions for future segments.
+    call: agents.set_instructions
+    fields: { agent: text, instructions: text }
+    reply: Directory
+
+  add_chatgpt:
+    from: client
+    about: Register a new ChatGPT profile with its own login. Sign in separately.
+    call: auth_profiles.add_codex
+    fields: { name: text }
+    reply: ProviderAdded
+
+  add_openai:
+    from: client
+    about: Register an OpenAI profile using an existing credential label or the default label.
+    call: auth_profiles.add_openai
+    fields: { name: text, account: text? }
+    reply: ProviderAdded
+
+  add_api_key:
+    from: client
+    about: Register an OpenAI API key profile using the suffix of a Machine environment variable.
+    call: auth_profiles.add_api_key
+    fields: { name: text, key_name: text }
+    reply: ProviderAdded
+
+  add_claude:
+    from: client
+    about: Register a Claude Code profile with its executable, configuration directory and optional Anthropic profile name.
+    call: auth_profiles.add_claude
+    fields: { name: text, binary: path, home: path, anthropic_profile_name: text? }
+    reply: ProviderAdded
+
+  sign_in:
+    from: client
+    about: Start sign-in for the profile and return the current directory snapshot.
+    call: auth_profiles.sign_in
+    fields: { name: text }
+    reply: Directory
+
+  sign_out:
+    from: client
+    about: Request sign-out for the profile. For an API key, this disables local use without revoking the key.
+    call: auth_profiles.sign_out
+    fields: { name: text }
+    reply: Directory
+
+  check_profile:
+    from: client
+    about: Schedule an authentication and quota check for one profile and return the current directory snapshot.
+    call: auth_profiles.refresh
+    fields: { name: text }
+    reply: Directory
+
+  check_profiles:
+    from: client
+    about: Schedule authentication and quota checks for all eligible profiles. The returned snapshot can precede completion of the checks.
+    call: auth_profiles.refresh_all
+    reply: Directory
+
+  rename_profile:
+    from: client
+    about: Rename a profile while preserving its identity, credentials and existing bindings.
+    call: auth_profiles.rename
+    fields: { name: text, new_name: text }
+    reply: Directory
+
+  delete_profile:
+    from: client
+    about: Remove a profile and its aliases from active use. Credentials and dialog history are retained.
+    call: auth_profiles.delete
+    fields: { name: text }
+    reply: Directory
+
+  resume_profile:
+    from: client
+    about: Clear the profile's send pause. Stopped dialogs still require an explicit retry.
+    call: auth_profiles.resume
+    fields: { name: text }
+
+  list:
+    from: program
+    about: Read the current profiles, agents, dialogs and active segment settings.
+    call: directory.get
+    reply: Directory
+
+  watch_directory:
+    from: program
+    about: Start receiving directory updates on this connection. Read the initial snapshot separately.
+    call: directory.subscribe
+    access: Streaming
+
+  unwatch_directory:
+    from: program
+    about: Stop receiving directory updates on this connection.
+    call: directory.unsubscribe
+
+  create_with_history:
+    from: program
+    about: Create a dialog with prior turns as context without submitting them for execution.
+    call: dialogs.with_history
+    fields: { agent: text, turns: "Turn[]" }
+    reply: Selected
+
+  history:
+    from: program
+    about: Read the stored events visible to this client for the specified dialog.
+    call: dialogs.history
+    fields: { dialog: dialogs.id }
+    reply: History
+
+  send_exec:
+    from: program
+    about: Queue a message with local execution enabled and route approval prompts to this connection.
+    call: dialogs.send_exec
+    fields: { dialog: dialogs.id, text: text, cwd: path }
+    access: ExecApproval
+    reply: Queued
+
+  decide_exec:
+    from: program
+    about: Approve or deny the pending execution request with the matching call ID on this connection.
+    call: dialogs.decide_exec
+    fields: { call: id, allow: bool }
+    access: ExecApproval
+
+  cancel_answer:
+    from: program
+    about: Cancel the answer only if the specified generation is still active.
+    call: dialogs.cancel_answer
+    fields: { dialog: dialogs.id, start: id }
+
+  # The storage of a client is built on these four.
+  sync_rows:
+    from: program
+    about: Receive finished rows on this connection instead of events, starting with the list of dialogs. Each reply comes after the rows that were ready when it was sent.
+    call: rows.sync
+    fields: { known: Known? }
+    access: Rows
+
+  follow_dialog:
+    from: program
+    about: Receive one dialog. Machine sends what changed in the loaded parts and the newest rows.
+    call: rows.follow
+    fields: { dialog: dialogs.id, held: Held? }
+    access: Rows
+
+  leave_dialog:
+    from: program
+    about: Stop receiving a dialog. The Remote may keep its rows and continue later.
+    call: rows.leave
+    fields: { dialog: dialogs.id }
+    access: Rows
+
+  load_older:
+    from: program
+    about: Load older rows of a followed dialog, next to the lower end of a loaded part.
+    call: rows.older
+    fields: { dialog: dialogs.id, below: Key, limit: count }
+    access: Rows
+
+# What Machine writes down about a dialog. Tables are built from the saved
+# records. Unless `to` says otherwise, clients that follow events see them too.
+journal:
+  auth_profile: { kind: fact, to: [owner_machine], value: AuthProfileEvent }
+  send_stopped: { kind: fact }
+
+  created: { kind: command, value: Segment }
+  switch: { kind: command, value: Segment }
+  message: { kind: command, value: [id, text] }
+  cancel: { kind: command }
+  retry: { kind: command }
+  resume_provider: { kind: command, value: text }
+
+  provider_failed:
+    kind: fact
+    fields:
+      provider: text
+      error: ProviderErrorKind
+      retry_at: number?   # Unix seconds, matching the provider reset time
+  answer_started: { kind: fact, fields: { segment: id, messages: "id[]" } }
+  summary_started: { kind: fact, fields: { segment: id, covers_up_to: id } }
+  answer: { kind: fact, fields: { text: text } }
+  summary_finished: { kind: fact, fields: { covers_up_to: id } }
+  switched: { kind: fact }
+  cancelled: { kind: fact }
+  delivery_uncertain: { kind: fact, fields: { segment: id } }
+
+  command_accepted: { kind: feedback }
+  command_rejected: { kind: feedback, fields: { reason: RejectionReason } }
+  command_failed: { kind: feedback, fields: { reason: FailureReason } }
+
+  # Shown live and never saved.
+  answer_delta: { kind: fact, saved: false, fields: { text: text } }
+  tool_call_started: { kind: fact, saved: false, fields: { call_id: id, name: text, description: text } }
+  tool_call_finished: { kind: fact, saved: false, fields: { call_id: id } }
+
+  agent_configuration_changed: { kind: fact, to: [owner_machine, other_machines], fields: { agent: text } }

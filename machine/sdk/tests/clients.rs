@@ -1,8 +1,5 @@
 use anyhow::{Result, bail};
-use meissa_sdk::{
-    Directory, Event, Machine, MeissaClient, ProfileCommand, Registration, Reply, Request, Setting,
-    Update,
-};
+use meissa_sdk::{Directory, Event, Machine, MeissaClient, Reply, Request, Update};
 use tokio::{
     net::UnixListener,
     time::{Duration, timeout},
@@ -25,16 +22,14 @@ async fn embedded_and_socket_clients_control_the_same_machine() -> Result<()> {
         let mut local = machine.client().await?;
         assert!(!path.exists());
         for name in ["work", "personal"] {
-            local
-                .request(Request::Register(Registration::Codex { name: name.into() }))
-                .await?;
+            local.request(Request::AddChatgpt(name.into())).await?;
         }
         local
-            .request(Request::Register(Registration::Agent {
-                name: "writer".into(),
-                provider: "work".into(),
-                instructions: "original".into(),
-            }))
+            .request(Request::AddAgent(
+                "writer".into(),
+                "work".into(),
+                "original".into(),
+            ))
             .await?;
         let listener = UnixListener::bind(&path)?;
         let (remote, accepted) = tokio::join!(MeissaClient::connect(&path), async {
@@ -53,12 +48,9 @@ async fn embedded_and_socket_clients_control_the_same_machine() -> Result<()> {
         let created = local.next_event().await?;
         assert_eq!(created.dialog, id);
         assert!(matches!(created.event, Event::Created(_)));
-        local.request(Request::WatchDirectory(true)).await?;
+        local.request(Request::WatchDirectory).await?;
         remote
-            .request(Request::ConfigureSegment(
-                id,
-                Setting::Profile("personal".into()),
-            ))
+            .request(Request::SetProfile(id, "personal".into()))
             .await?;
         loop {
             match local.next_update().await? {
@@ -72,26 +64,17 @@ async fn embedded_and_socket_clients_control_the_same_machine() -> Result<()> {
             }
         }
         local
-            .request(Request::ConfigureAgent(
-                "writer".into(),
-                Setting::Instructions("new".into()),
-            ))
+            .request(Request::SetAgentInstructions("writer".into(), "new".into()))
             .await?;
         assert!(
             remote
-                .request(Request::ConfigureSegment(
-                    id,
-                    Setting::Model(Some("--flag".into()))
-                ))
+                .request(Request::SetModel(id, Some("--flag".into())))
                 .await
                 .is_err()
         );
         assert!(
             remote
-                .request(Request::ConfigureSegment(
-                    id,
-                    Setting::Profile("missing".into())
-                ))
+                .request(Request::SetProfile(id, "missing".into()))
                 .await
                 .is_err()
         );
@@ -108,10 +91,7 @@ async fn embedded_and_socket_clients_control_the_same_machine() -> Result<()> {
         );
         assert!(dir.segment_settings[&id].model.is_none());
         local
-            .request(Request::Profile(ProfileCommand::Rename(
-                "work".into(),
-                "team".into(),
-            )))
+            .request(Request::RenameProfile("work".into(), "team".into()))
             .await?;
         assert_eq!(
             list(&mut remote).await?.agent_settings["writer"]

@@ -1,63 +1,9 @@
-//! Every variant declares its kind, scope and retention.
-//!
-//! ```compile_fail
-//! #[derive(dialog_events::Event)]
-//! enum MissingScope { #[kind(fact)] #[retention(durable)] Answer }
-//! ```
-//! ```compile_fail
-//! #[derive(dialog_events::Event)]
-//! enum MissingRetention { #[kind(fact)] #[scope(remotes)] Answer }
-//! ```
-//! ```compile_fail
-//! #[derive(dialog_events::Event)]
-//! enum MissingKind { #[scope(remotes)] #[retention(ephemeral)] Answer }
-//! ```
-//! ```compile_fail
-//! #[derive(dialog_events::Event)]
-//! enum InvalidScope { #[kind(fact)] #[scope(devices)] #[retention(durable)] Answer }
-//! ```
-//! ```compile_fail
-//! #[derive(dialog_events::Event)]
-//! enum EmptyScope { #[kind(fact)] #[scope()] #[retention(durable)] Answer }
-//! ```
-//! ```compile_fail
-//! #[derive(dialog_events::Event)]
-//! enum DuplicateScope { #[kind(fact)] #[scope(remotes,remotes)] #[retention(durable)] Answer }
-//! ```
-//! ```compile_fail
-//! #[derive(dialog_events::Event)]
-//! enum InvalidRetention { #[kind(fact)] #[scope(remotes)] #[retention(temporary)] Answer }
-//! ```
-//! ```compile_fail
-//! #[derive(dialog_events::Event)]
-//! enum Duplicate { #[kind(fact)] #[kind(command)] #[scope(remotes)] #[retention(durable)] Answer }
-//! ```
-//! ```compile_fail
-//! #[derive(dialog_events::Event)]
-//! #[export_interactions(invalid)]
-//! enum Invalid {
-//!     #[kind(fact)] #[scope(owner_machine)] #[retention(durable)]
-//!     #[interaction]
-//!     Answer,
-//! }
-//! ```
-//! ```compile_fail
-//! #[derive(dialog_events::Event)]
-//! #[export_interactions(invalid)]
-//! enum Invalid {
-//!     #[kind(feedback)] #[scope(owner_machine)] #[retention(ephemeral)]
-//!     #[interaction]
-//!     Accepted,
-//! }
-//! ```
-extern crate self as dialog_events;
+//! Records of the journal and the rows made of them. `schema/meissa.yaml`
+//! declares both.
 mod auth;
 pub mod rows;
-mod session;
 pub use auth::*;
-pub use event_derive::Event;
 use serde::{Deserialize, Serialize};
-pub use session::{SessionEvent, Turn};
 use uuid::Uuid;
 
 pub type EventId = Uuid;
@@ -159,123 +105,14 @@ pub enum FailureReason {
     CancellationNotConfirmed,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, Event, schemars::JsonSchema)]
-#[export_interactions(dialog_interactions)]
-pub enum DialogEvent {
-    #[kind(fact)]
-    #[scope(owner_machine)]
-    #[retention(durable)]
-    AuthProfile(AuthProfileEvent),
-    #[kind(fact)]
-    #[scope(owner_machine, remotes)]
-    #[retention(durable)]
-    SendStopped,
+include!(concat!(env!("OUT_DIR"), "/journal.rs"));
 
-    #[kind(command)]
-    #[scope(owner_machine, remotes)]
-    #[retention(durable)]
-    Created(Segment),
-    #[kind(command)]
-    #[scope(owner_machine, remotes)]
-    #[retention(durable)]
-    Switch(Segment),
-    #[kind(command)]
-    #[scope(owner_machine, remotes)]
-    #[retention(durable)]
-    Message(Uuid, String),
-    #[kind(command)]
-    #[scope(owner_machine, remotes)]
-    #[retention(durable)]
-    Cancel,
-    #[kind(command)]
-    #[scope(owner_machine, remotes)]
-    #[retention(durable)]
-    Retry,
-    /// Clear the profile's send pause. Stopped dialogs still require an explicit retry.
-    #[kind(command)]
-    #[scope(owner_machine, remotes)]
-    #[retention(durable)]
-    #[interaction]
-    #[service(AuthProfiles)]
-    #[method(resume)]
-    #[input(ResumeProvider(name: String) => Uuid::nil(), (name))]
-    ResumeProvider(String),
-
-    #[kind(fact)]
-    #[scope(owner_machine, remotes)]
-    #[retention(durable)]
-    ProviderFailed {
-        provider: String,
-        error: ProviderErrorKind,
-        /// Unix seconds, matching the provider reset time.
-        retry_at: Option<i64>,
-    },
-    #[kind(fact)]
-    #[scope(owner_machine, remotes)]
-    #[retention(durable)]
-    AnswerStarted { segment: Uuid, messages: Vec<Uuid> },
-    #[kind(fact)]
-    #[scope(owner_machine, remotes)]
-    #[retention(durable)]
-    SummaryStarted {
-        segment: Uuid,
-        covers_up_to: EventId,
-    },
-    #[kind(fact)]
-    #[scope(owner_machine, remotes)]
-    #[retention(durable)]
-    Answer { text: String },
-    #[kind(fact)]
-    #[scope(owner_machine, remotes)]
-    #[retention(durable)]
-    SummaryFinished { covers_up_to: EventId },
-    #[kind(fact)]
-    #[scope(owner_machine, remotes)]
-    #[retention(durable)]
-    Switched,
-    #[kind(fact)]
-    #[scope(owner_machine, remotes)]
-    #[retention(durable)]
-    Cancelled,
-    #[kind(fact)]
-    #[scope(owner_machine, remotes)]
-    #[retention(durable)]
-    DeliveryUncertain { segment: Uuid },
-
-    #[kind(feedback)]
-    #[scope(owner_machine, remotes)]
-    #[retention(durable)]
-    CommandAccepted,
-    #[kind(feedback)]
-    #[scope(owner_machine, remotes)]
-    #[retention(durable)]
-    CommandRejected { reason: RejectionReason },
-    #[kind(feedback)]
-    #[scope(owner_machine, remotes)]
-    #[retention(durable)]
-    CommandFailed { reason: FailureReason },
-
-    #[kind(fact)]
-    #[scope(owner_machine, remotes)]
-    #[retention(ephemeral)]
-    AnswerDelta { text: String },
-    #[kind(fact)]
-    #[scope(owner_machine, remotes)]
-    #[retention(ephemeral)]
-    ToolCallStarted {
-        call_id: Uuid,
-        name: String,
-        description: String,
-    },
-    #[kind(fact)]
-    #[scope(owner_machine, remotes)]
-    #[retention(ephemeral)]
-    ToolCallFinished { call_id: Uuid },
-
-    #[kind(fact)]
-    #[scope(owner_machine, other_machines)]
-    #[retention(durable)]
-    AgentConfigurationChanged { agent: String },
+/// One finished exchange, given to a new dialog as context.
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Turn {
+    pub user: String,
+    pub assistant: String,
 }
 
 /// Both channels carry the same envelope. Only durable records have a sequence.
