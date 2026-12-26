@@ -3,7 +3,8 @@ mod host;
 mod terminal;
 
 use anyhow::{Context, Result, bail};
-use meissa_interactive::{InteractiveApp, Store};
+use meissa_client::{Channel, MeissaClient};
+use meissa_interactive::InteractiveApp;
 use meissa_sdk::machine::{self, Client as MachineClient, Machine, Projection};
 use std::{io::IsTerminal, path::PathBuf};
 
@@ -84,35 +85,42 @@ async fn main() -> Result<()> {
         let mut machine = Machine::open(&root.join("meissa.db"))?;
         let client = machine.client().await?;
         let result = tokio::select! {
-            result = run(client, mode) => result,
+            result = run(Channel::Embedded(client), mode) => result,
             done = machine.wait() => return done,
         };
         machine.shutdown().await?;
         return result;
     }
-    run(
-        MachineClient::connect(&root.join("default.sock")).await?,
-        mode,
-    )
-    .await
+    run(Channel::Socket(root.join("default.sock")), mode).await
 }
 
 fn data_root() -> Result<PathBuf> {
     Ok(PathBuf::from(std::env::var_os("HOME").context("HOME missing")?).join(".meissa"))
 }
 
-async fn run(client: MachineClient, mode: Mode) -> Result<()> {
+async fn run(channel: Channel, mode: Mode) -> Result<()> {
     match mode {
-        Mode::Projection { view, watch } => headless::projection(client, view, watch).await,
-        Mode::Headless { once } => headless::run(client, once).await,
+        Mode::Projection { view, watch } => {
+            headless::projection(connect(channel).await?, view, watch).await
+        }
+        Mode::Headless { once } => headless::run(connect(channel).await?, once).await,
         Mode::Terminal => {
-            let view = terminal::PlainTerminal::open(client.has_agents);
-            // Machine is on the same computer, so nothing is saved here.
-            let mut app = InteractiveApp::new(client, Store::memory()?, view);
+            let client = MeissaClient::open(channel).await?;
+            let agents = client.storage.agents().get().await?;
+            let view = terminal::PlainTerminal::open(!agents.rows.is_empty());
+            let mut app = InteractiveApp::new(client, view);
             tokio::select! {
                 result = app.run() => result,
                 signal = tokio::signal::ctrl_c() => Ok(signal?),
             }
         }
+    }
+}
+
+/// Programs follow events over a raw connection.
+async fn connect(channel: Channel) -> Result<MachineClient> {
+    match channel {
+        Channel::Socket(path) => MachineClient::connect(&path).await,
+        Channel::Embedded(client) => Ok(client),
     }
 }

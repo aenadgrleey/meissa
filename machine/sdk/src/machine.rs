@@ -4,10 +4,9 @@ use anyhow::Result;
 pub use dialog_orchestrator::{Envelope, Event, ProviderError, pauses_provider};
 use dialog_orchestrator::{MachineOrchestrator, MachineStore};
 pub use meissa_core::{
-    Access, AgentSettings, Directory, ExecPrompt, Interaction, MachineInput,
-    MeissaClient as Client, Observer, ProfileCommand, Projection, ProviderInfo, Registration,
-    Reply, Request, SessionEvent, Setting, Subscription, Turn, Update, api, describe,
-    describe_group, rows,
+    Access, AgentSettings, Directory, ExecPrompt, Interaction, MachineClient as Client,
+    MachineInput, Observer, ProfileCommand, Projection, ProviderInfo, Registration, Reply, Request,
+    SessionEvent, Setting, Subscription, Turn, Update, api, describe, describe_group, rows,
 };
 use meissa_core::{Connection, ServerConnection};
 use std::path::Path;

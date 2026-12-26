@@ -66,14 +66,19 @@ async fn run(home: &Path, mode: &str, input: &str) -> Result<String> {
     Ok(String::from_utf8(out.stdout)?)
 }
 async fn until(child: &mut Child, end: &str) -> Result<String> {
-    timeout(WAIT, async {
-        let mut bytes = Vec::new();
+    let mut bytes = Vec::new();
+    let read = async {
         while !bytes.ends_with(end.as_bytes()) {
             bytes.push(child.stdout.as_mut().unwrap().read_u8().await?);
         }
-        Ok(String::from_utf8(bytes)?)
-    })
-    .await?
+        Ok::<_, std::io::Error>(())
+    };
+    let result = timeout(WAIT, read).await;
+    let text = String::from_utf8(bytes)?;
+    match result {
+        Ok(Ok(())) => Ok(text),
+        other => anyhow::bail!("Waited for {end:?}, {other:?}. Got {text:?}"),
+    }
 }
 async fn setup(server: &ClaudeServer) -> Result<()> {
     let out = run(
@@ -272,9 +277,13 @@ async fn recover_after_process_death_without_resending() -> Result<()> {
     let output = until(&mut client, "пр").await?;
     let dialog = receipt(&output);
     host.kill().await?;
-    assert!(!timeout(WAIT, client.wait()).await??.success());
+    // The terminal stays open, refuses to send and comes back by itself.
+    until(&mut client, "Reconnecting\n").await?;
+    let input = client.stdin.as_mut().unwrap();
+    input.write_all(b"while it is down\n").await?;
     server.release();
     let host = start(home).await?;
+    until(&mut client, "Connected to Machine again\n").await?;
     timeout(WAIT, async {
         loop {
             let out = run(home, "--tui", &format!("/use {dialog}\n/retry\n/history\n")).await?;
@@ -288,6 +297,13 @@ async fn recover_after_process_death_without_resending() -> Result<()> {
     .await??;
     let out = run(home, "--tui", &format!("/use {dialog}\n/history\n")).await?;
     assert_eq!(out.matches("Answer: привет").count(), 1);
+    // "пр" is on the screen already, so only the rest may follow.
+    until(&mut client, "ивет\n").await?;
+    client.stdin.take().unwrap().write_all(b"/quit\n").await?;
+    let closed = timeout(WAIT, client.wait_with_output()).await??;
+    assert!(closed.status.success());
+    let errors = String::from_utf8(closed.stderr)?;
+    assert!(errors.contains("Nothing was sent"), "{errors}");
     assert_eq!(server.prompts(), ["survive"]);
     stop(host).await
 }
@@ -676,13 +692,13 @@ async fn named_sdk_calls_and_projection_streams_share_the_public_contract() -> R
 
 #[tokio::test]
 async fn rows_and_drafts_reach_a_client_that_joins_in_the_middle() -> Result<()> {
-    use meissa_core::{MeissaClient, Update, rows::Body};
+    use meissa_core::{MachineClient, Update, rows::Body};
     let server = ClaudeServer::start().await?;
     let home = server.path();
     let host = start(home).await?;
     setup(&server).await?;
     let socket = home.join(".meissa/default.sock");
-    let mut first = MeissaClient::connect(&socket).await?;
+    let mut first = MachineClient::connect(&socket).await?;
     let dialog = first.dialogs().create("one").await?;
     let denied = first.rows().follow(dialog, None).await.unwrap_err();
     assert!(denied.to_string().contains("Turn rows on"), "{denied}");
@@ -700,7 +716,7 @@ async fn rows_and_drafts_reach_a_client_that_joins_in_the_middle() -> Result<()>
     assert!(sent);
 
     /// Read until the draft reaches the given text, or until the answer.
-    async fn read(client: &mut MeissaClient, draft: &mut String, end: &str) -> Result<()> {
+    async fn read(client: &mut MachineClient, draft: &mut String, end: &str) -> Result<()> {
         timeout(WAIT, async {
             while draft != end {
                 match client.next_update().await? {
@@ -725,7 +741,7 @@ async fn rows_and_drafts_reach_a_client_that_joins_in_the_middle() -> Result<()>
     }
     let mut a = String::new();
     read(&mut first, &mut a, "пр").await?;
-    let mut second = MeissaClient::connect(&socket).await?;
+    let mut second = MachineClient::connect(&socket).await?;
     second.rows().sync(None).await?;
     second.rows().follow(dialog, None).await?;
     let mut b = String::new();

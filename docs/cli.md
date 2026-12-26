@@ -51,7 +51,7 @@ flowchart LR
     caller["Calling program"] <-->|stdin and stdout| headless
 ```
 
-Shared Core serves authorized operations. Machine owns execution, provider access and cancellation. A TUI owns its selected dialog, editing and rendering. A headless client translates between its caller's input and [MeissaClient](../core/README.md#proposed-rust-interface). It can address a dialog by ID. Passing previous turns supplies context only. Replaying them as new commands would cause additional sends.
+Shared Core serves authorized operations. Machine owns execution, provider access and cancellation. A TUI owns its selected dialog, editing and rendering. A headless client translates between its caller's input and [MachineClient](../core/README.md#proposed-rust-interface). It can address a dialog by ID. Passing previous turns supplies context only. Replaying them as new commands would cause additional sends.
 
 Closing a TUI releases its subscriptions. It leaves the host and other clients running. Only an explicit cancellation targets work. The host runs in the foreground without a prompt, ignores stdin EOF and reports diagnostics on stderr. On a stop signal, stop accepting work, drain eligible work and preserve blocked or uncertain attempts for recovery.
 

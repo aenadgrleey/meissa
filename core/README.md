@@ -4,7 +4,7 @@ Each running client is a [node](../docs/glossary.md#parts-of-the-system). The [c
 
 ## Node lifetime and identity
 
-Two TUI processes have independent selections, subscriptions and read positions. A Machine in the same workspace is a third node. All three use `MeissaClient`. A node can join or leave without creating or deleting a database, a registry entry or a dialog. No node picker or persistent node catalog is needed.
+Two TUI processes have independent selections, subscriptions and read positions. A Machine in the same workspace is a third node. A TUI reaches Machine through [MeissaClient](../remote/client/README.md), which uses a `MachineClient` inside. A node can join or leave without creating or deleting a database, a registry entry or a dialog. No node picker or persistent node catalog is needed.
 
 A running instance ends when its client exits. The [store](../machine/orchestrator/src/store.rs) retains the stable `MachineId` that owns dialogs across restarts. Never use a process ID, a socket path or a temporary subscription ID as the dialog owner. Recipient identity and authorization remain part of the [event contract](../contracts/README.md#routing).
 
@@ -12,10 +12,10 @@ A running instance ends when its client exits. The [store](../machine/orchestrat
 
 ```rust
 trait Node {
-    async fn run(self, client: MeissaClient) -> Result<()>;
+    async fn run(self, client: MachineClient) -> Result<()>;
 }
 
-impl MeissaClient {
+impl MachineClient {
     async fn append(&self, event: NewEvent) -> Result<EventId>;
     async fn query<Q: Query>(&self, query: Q) -> Result<Q::Output>;
     async fn observe<Q: Query>(&self, query: Q) -> Result<Subscription<Q::Output>>;
@@ -30,7 +30,7 @@ This sketch describes the boundary. The type names and encoding can change. Mach
 
 A snapshot can skip intermediate values. Command processing needs every eligible durable record. Use a paged journal reader with an independent position for that path. Keep ephemeral output such as `AnswerDelta` separate from both. Filter reads, subscriptions and writes at the boundary. A shared interface does not give a Remote access to provider credentials, checkpoints or private summaries.
 
-The [CLI host](../docs/cli.md#local-startup) uses the [Machine SDK](../machine/sdk/README.md) for embedded clients and socket peers. The terminal and both programmatic modes use MeissaClient. Each client has an independent journal position and live subscription.
+The [CLI host](../docs/cli.md#local-startup) uses the [Machine SDK](../machine/sdk/README.md) for embedded clients and socket peers. Both programmatic modes use `MachineClient`, and the terminal uses it through [MeissaClient](../remote/client/README.md). Each client has an independent journal position and live subscription.
 
 ## Shared delivery, client-owned state
 

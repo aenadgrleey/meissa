@@ -966,6 +966,7 @@ name = "meissa"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "meissa-client",
  "meissa-core",
  "meissa-interactive",
  "meissa-sdk",
@@ -974,6 +975,22 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "tempfile",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "meissa-client"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dialog-events",
+ "fastrand",
+ "meissa-core",
+ "meissa-remote-store",
+ "meissa-sdk",
+ "provider-tests",
  "tempfile",
  "tokio",
  "uuid",
@@ -1000,9 +1017,9 @@ name = "meissa-interactive"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "dialog-events",
+ "futures-util",
+ "meissa-client",
  "meissa-core",
- "meissa-remote-store",
  "tokio",
  "uuid",
 ]

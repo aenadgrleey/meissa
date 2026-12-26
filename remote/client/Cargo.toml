@@ -1,0 +1,20 @@
+[package]
+name = "meissa-client"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+dialog-events = { path = "../../contracts/events" }
+meissa-core = { path = "../../core" }
+meissa-remote-store = { path = "../store" }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+uuid = "1"
+
+[dev-dependencies]
+fastrand = "2"
+meissa-sdk = { path = "../../machine/sdk" }
+provider-tests = { path = "../../machine/provider-tests" }
+tempfile = "3"
+tokio = { version = "1", features = ["io-util", "net", "rt-multi-thread"] }

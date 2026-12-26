@@ -5,11 +5,9 @@ edition = "2024"
 publish = false
 
 [dependencies]
-meissa-core = { path = "../../core" }
-meissa-remote-store = { path = "../store" }
 anyhow = "1"
-dialog-events = { path = "../../contracts/events" }
-tokio = { version = "1", features = ["macros", "rt"] }
-
-[dev-dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+meissa-client = { path = "../client" }
+meissa-core = { path = "../../core" }
+tokio = { version = "1", features = ["macros"] }
 uuid = { version = "1", features = ["v4"] }

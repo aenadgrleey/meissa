@@ -1,5 +1,5 @@
 //! Bind only commands exported by the domain event derives.
-use crate::{Directory, MeissaClient, ProfileCommand, Registration, SessionEvent, Setting, Turn};
+use crate::{Directory, MachineClient, ProfileCommand, Registration, SessionEvent, Setting, Turn};
 use anyhow::{Result, bail};
 use dialog_events::{
     DialogEvent, DialogId, Segment, dialog_interactions,
@@ -82,7 +82,7 @@ macro_rules! services {
         const GROUPS: &[&str] = &[$($service::NAME),*];
 
         $(
-            pub struct $service<'a>(pub(crate) &'a mut MeissaClient);
+            pub struct $service<'a>(pub(crate) &'a mut MachineClient);
             impl $service<'_> {
                 const NAME: &'static str = stringify!($group);
 
@@ -91,7 +91,7 @@ macro_rules! services {
                     group_description(Self::NAME)
                 }
             }
-            impl MeissaClient {
+            impl MachineClient {
                 pub fn $group(&mut self) -> $service<'_> { $service(self) }
             }
         )*
@@ -104,7 +104,7 @@ pub enum MachineInput {
     Session(SessionEvent),
 }
 
-impl MeissaClient {
+impl MachineClient {
     /// Dropping an in-flight request closes the session. The command may
     /// already have run. Check its effect after reconnecting before retrying.
     pub async fn dispatch(&mut self, interaction: Interaction) -> Result<Reply> {

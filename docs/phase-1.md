@@ -26,6 +26,7 @@ All by Nash, written into architecture.
 2026-12-26:
 
 - Iroh for the direct connection. Not tried yet.
+- One [MeissaClient](../remote/client/README.md) for every Remote. Its `storage` shows data, its `actor` asks for changes. It hides the holes and the connection, and mini-apps will get raw access. In Rust on Android as well, if the Kotlin API turns out well.
 
 2026-12-25:
 

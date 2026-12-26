@@ -10,7 +10,7 @@ use dialog_segment::Message;
 use rusqlite::{Connection, Row, Transaction, params};
 
 // Bump when these tables or the reducer change. They are rebuilt from the journal.
-pub(super) const VERSION: i64 = 2;
+pub(super) const VERSION: i64 = 3;
 const TABLES: [&str; 7] = [
     "messages",
     "cancels",

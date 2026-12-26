@@ -199,6 +199,11 @@ session_events! {
         #[method(follow)]
         #[access(Rows)]
         FollowDialog { dialog: DialogId, held: Option<Held> },
+        /// Stop receiving a dialog. The Remote may keep its rows and continue later.
+        #[interaction]
+        #[method(leave)]
+        #[access(Rows)]
+        LeaveDialog { dialog: DialogId },
         /// Load older rows of a followed dialog, next to the lower end of a loaded part.
         #[interaction]
         #[method(older)]

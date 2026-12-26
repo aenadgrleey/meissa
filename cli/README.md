@@ -77,14 +77,14 @@ The [host](src/host.rs) starts one [MachineOrchestrator](../machine/orchestrator
 | `/new`, plain text, `/switch`, `/cancel`, `/retry`, `/resume` | Append a durable command. The orchestrator projects the new journal records and selects effects. |
 | Streaming text | Machine keeps the unfinished text in memory and sends each new piece once. A window that opens in the middle gets the text so far. |
 | Final answer and feedback | The executor commits the outcome to SQLite. Machine sends the changed rows, and the CLI prints any missing answer suffix or notice. |
-| `/list` | Read the SQLite projections and apply recipient filters. |
+| `/list` | Print the dialogs, agents and profiles of the [client](../remote/client/README.md). |
 | `/use` | Select a dialog and follow it in this window. The window prints only dialogs it has opened. |
 | `/history` | Load the parts of the dialog that are missing here and print all of it. |
 | `/quit` or EOF | Disconnect this client. Ctrl+C in the terminal also disconnects. Use `/cancel` to stop a generation. |
 
 A local one-second tick checks provider deadlines in memory. When a pause expires, the CLI prints the updated profile. Ticks never enter the journal or the live text stream. See [dialog scheduling](../docs/dialog-scheduling.md) for cancellation races and restart behavior.
 
-The terminal keeps the rows it has received in memory, and each window loads its own. Nothing is saved, because Machine has the original on the same computer.
+The terminal keeps the rows it has received in memory, and each window loads its own. Nothing is saved, because Machine has the original on the same computer. If Machine stops, the terminal stays open, refuses to send and connects again by itself.
 
 ## Failure handling
 

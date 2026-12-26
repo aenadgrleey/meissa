@@ -93,6 +93,8 @@ pub enum Body {
 pub struct MessageRow {
     #[serde(flatten)]
     pub key: Key,
+    /// Stays the same for the whole life of the row. An answer has the ID of
+    /// its attempt, also while it is being written.
     pub id: Uuid,
     pub status: Status,
     pub body: Body,

@@ -1,6 +1,6 @@
 # Meissa Machine SDK
 
-The [Machine module](src/machine.rs) owns Machine startup and the [session handler](src/session.rs). A client uses the same [request types](../../core/src/api.rs), replies and updates inside the host or across a Unix socket. The CLI hosts a Machine through this API. A client-only Rust program can depend on `meissa-core` to avoid linking provider implementations.
+The [Machine module](src/machine.rs) owns Machine startup and the [session handler](src/session.rs). A client uses the same [request types](../../core/src/api.rs), replies and updates inside the host or across a Unix socket. The CLI hosts a Machine through this API. A client-only Rust program can depend on `meissa-core` to avoid linking provider implementations. A screen should use [MeissaClient](../../remote/client/README.md).
 
 ## Embed Machine
 
@@ -100,7 +100,7 @@ Use one outstanding request per connection. For callers managing their own event
 
 ## Receive rows
 
-`rows().sync(known)` switches a connection from events to [finished rows](../../contracts/events/src/rows.rs) and sends the list of dialogs. `rows().follow(dialog, held)` adds one dialog, and `rows().older(dialog, below, limit)` loads more of it. Changes arrive from `next_update()` as `Update::Rows`, and the text of an unfinished answer as `Update::Draft`. Apply each batch in one transaction. A reply comes after the rows that were ready when it was sent. The [Remote store](../../remote/store/src/lib.rs) implements the receiving side.
+`rows().sync(known)` switches a connection from events to [finished rows](../../contracts/events/src/rows.rs) and sends the list of dialogs. `rows().follow(dialog, held)` adds one dialog, and `rows().older(dialog, below, limit)` loads more of it. Changes arrive from `next_update()` as `Update::Rows`, and the text of an unfinished answer as `Update::Draft`. Apply each batch in one transaction. A reply comes after the rows that were ready when it was sent. `rows().leave(dialog)` stops one dialog. [MeissaClient](../../remote/client/README.md) implements the receiving side.
 
 ## Cancellation
 

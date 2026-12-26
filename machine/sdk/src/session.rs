@@ -301,6 +301,10 @@ impl Session {
                 self.reader()?.follow(dialog, held);
                 return Ok(Reply::Submitted);
             }
+            LeaveDialog { dialog } => {
+                self.reader()?.leave(dialog);
+                return Ok(Reply::Submitted);
+            }
             LoadOlder {
                 dialog,
                 below,

@@ -133,11 +133,14 @@ impl Transport {
     }
 }
 
-pub fn local_pair() -> (impl Future<Output = Result<MeissaClient>>, ServerConnection) {
+pub fn local_pair() -> (
+    impl Future<Output = Result<MachineClient>>,
+    ServerConnection,
+) {
     let (tx, requests) = mpsc::channel(1);
     let (frames, rx) = mpsc::channel(32);
     (
-        MeissaClient::start(Transport::Local {
+        MachineClient::start(Transport::Local {
             requests: tx,
             frames: rx,
         }),
@@ -145,14 +148,15 @@ pub fn local_pair() -> (impl Future<Output = Result<MeissaClient>>, ServerConnec
     )
 }
 
-/// One outstanding operation per connection. Streaming events may precede its reply.
-pub struct MeissaClient {
+/// One raw connection to Machine, for programs and for the Remote client.
+/// It has one outstanding operation. Streaming events may precede its reply.
+pub struct MachineClient {
     transport: Option<Transport>,
     pending: VecDeque<Update>,
     pub has_agents: bool,
 }
 
-impl MeissaClient {
+impl MachineClient {
     const CLOSED: &'static str = "Machine request interrupted, reconnect before continuing";
 
     pub async fn connect(path: &Path) -> Result<Self> {
@@ -178,6 +182,11 @@ impl MeissaClient {
             pending: VecDeque::new(),
             has_agents,
         })
+    }
+
+    /// False once the connection broke or a request was dropped half way.
+    pub fn is_open(&self) -> bool {
+        self.transport.is_some()
     }
 
     pub(crate) fn discard_old_snapshots(&mut self) {
@@ -206,7 +215,13 @@ impl MeissaClient {
         if let Some(event) = self.pending.pop_front() {
             return Ok(event);
         }
-        transport.receive().await?.update()
+        match transport.receive().await {
+            Ok(frame) => frame.update(),
+            Err(error) => {
+                self.transport = None;
+                Err(error)
+            }
+        }
     }
 
     /// An update that came before the last reply, without waiting for a new one.
@@ -228,7 +243,7 @@ mod tests {
     use super::*;
 
     async fn check_cancelled_call(
-        client: impl Future<Output = Result<MeissaClient>>,
+        client: impl Future<Output = Result<MachineClient>>,
         mut peer: ServerConnection,
     ) -> Result<()> {
         peer.write(Frame::Ready { has_agents: false }).await?;
@@ -252,7 +267,7 @@ mod tests {
         check_cancelled_call(client, server).await?;
         let (a, b) = UnixStream::pair()?;
         check_cancelled_call(
-            MeissaClient::start(Transport::Socket(Connection::new(a)?)),
+            MachineClient::start(Transport::Socket(Connection::new(a)?)),
             ServerConnection::Socket(Connection::new(b)?),
         )
         .await

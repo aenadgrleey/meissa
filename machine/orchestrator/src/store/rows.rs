@@ -68,6 +68,10 @@ impl RowReader {
         });
     }
 
+    pub fn leave(&mut self, dialog: DialogId) {
+        self.feeds.remove(&dialog);
+    }
+
     pub fn follows(&self, dialog: DialogId) -> bool {
         self.feeds.contains_key(&dialog)
     }

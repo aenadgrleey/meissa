@@ -1,10 +1,9 @@
 //! Temporary line-oriented view. Only this adapter knows about slash commands and stdout.
 use anyhow::{Context, Result, bail};
-use meissa_interactive::{
-    Change, Directory, Intent, Piece, ProfileCommand, Registration, Reply, Setting, State, View,
-    happened,
-    rows::{Body, Key, MessageRow, Notice, Status},
+use meissa_client::{
+    Agent, Body, Connection, Dialog, MessageRow, Notice, ProviderInfo, Rows, Status,
 };
+use meissa_interactive::{Change, Intent, ProfileCommand, Registration, Setting, View, happened};
 use meissa_sdk::machine::{ProviderError, pauses_provider};
 use std::{
     io::{self, BufRead, Write},
@@ -51,7 +50,8 @@ pub struct PlainTerminal<W> {
     lines: mpsc::Receiver<io::Result<String>>,
     out: W,
     printing: Option<Uuid>,
-    profiles: Vec<meissa_sdk::machine::ProviderInfo>,
+    profiles: Vec<ProviderInfo>,
+    offline: bool,
 }
 
 impl PlainTerminal<io::Stdout> {
@@ -152,6 +152,7 @@ impl<W: Write> PlainTerminal<W> {
             out,
             printing: None,
             profiles: vec![],
+            offline: false,
         }
     }
 
@@ -162,19 +163,20 @@ impl<W: Write> PlainTerminal<W> {
         Ok(())
     }
 
-    fn directory(&mut self, list: Directory, live: bool) -> io::Result<()> {
-        if live && self.profiles == list.providers {
+    /// `live` prints only the profiles that changed.
+    fn profiles(&mut self, list: Vec<ProviderInfo>, live: bool) -> io::Result<()> {
+        if live && self.profiles == list {
             return Ok(());
         }
         self.newline()?;
         if live {
             for old in &self.profiles {
-                if !list.providers.iter().any(|p| p.name == old.name) {
+                if !list.iter().any(|p| p.name == old.name) {
                     writeln!(self.out, "Profile {} removed or renamed", old.name)?;
                 }
             }
         }
-        for p in &list.providers {
+        for p in &list {
             if live && self.profiles.contains(p) {
                 continue;
             }
@@ -226,58 +228,53 @@ impl<W: Write> PlainTerminal<W> {
                 writeln!(self.out, "  Paused {error:?}")?;
             }
         }
-        self.profiles = list.providers;
-        if live {
-            return self.out.flush();
-        }
-        for (a, p) in list.agents {
-            let settings = &list.agent_settings[&a];
+        self.profiles = list;
+        self.out.flush()
+    }
+
+    fn list(&mut self, dialogs: Vec<Dialog>, agents: Vec<Agent>) -> io::Result<()> {
+        for Agent { name, settings } in agents {
             writeln!(
                 self.out,
-                "Agent {a} ({p}) model {} instructions {:?}",
-                settings.model.as_deref().unwrap_or("default"),
-                settings.instructions
-            )?;
-        }
-        for (id, s) in list.dialogs {
-            let settings = &list.segment_settings[&id];
-            writeln!(
-                self.out,
-                "Dialog {id} agent {} profile {} model {} instructions {:?}",
-                s.agent,
+                "Agent {name} ({}) model {} instructions {:?}",
                 settings.profile.as_deref().unwrap_or("[missing]"),
                 settings.model.as_deref().unwrap_or("default"),
                 settings.instructions
             )?;
         }
+        for dialog in dialogs {
+            writeln!(
+                self.out,
+                "Dialog {} agent {} profile {} model {} instructions {:?}",
+                dialog.id,
+                dialog.segment.agent,
+                dialog.settings.profile.as_deref().unwrap_or("[missing]"),
+                dialog.settings.model.as_deref().unwrap_or("default"),
+                dialog.settings.instructions
+            )?;
+        }
         Ok(())
     }
 
-    fn history(&mut self, pieces: Vec<Piece>) -> io::Result<()> {
-        let mut end = Key::START;
-        for piece in pieces {
-            if end < piece.stretch.lo {
-                writeln!(self.out, "... older messages are not loaded ...")?;
-            }
-            end = piece.stretch.hi;
-            for row in piece.rows.into_iter().filter(happened) {
-                match row.body {
-                    Body::Agent(s) => writeln!(self.out, "Agent {} (segment {})", s.agent, s.id)?,
-                    Body::Message(t) => writeln!(self.out, "You: {}", safe(&t))?,
-                    Body::Answer(t) => writeln!(self.out, "Answer: {}", safe(&t))?,
-                    Body::Notice(notice) => match notice {
-                        Notice::CancelRejected(reason) => {
-                            writeln!(self.out, "Rejected {reason:?}")?
-                        }
-                        Notice::CancelFailed(reason) => writeln!(self.out, "Failed {reason:?}")?,
-                        Notice::DeliveryUncertain => writeln!(self.out, "Delivery uncertain")?,
-                        Notice::SendStopped => writeln!(self.out, "Sending stopped")?,
-                        Notice::ProviderFailed {
-                            provider, error, ..
-                        } => writeln!(self.out, "Provider {provider}: {error:?}")?,
-                        Notice::Cancelled => writeln!(self.out, "Cancelled")?,
-                    },
-                }
+    fn history(&mut self, messages: Rows<MessageRow>) -> io::Result<()> {
+        if !messages.is_complete {
+            writeln!(self.out, "... older messages are not loaded ...")?;
+        }
+        for row in messages.rows.into_iter().filter(happened) {
+            match row.body {
+                Body::Agent(s) => writeln!(self.out, "Agent {} (segment {})", s.agent, s.id)?,
+                Body::Message(t) => writeln!(self.out, "You: {}", safe(&t))?,
+                Body::Answer(t) => writeln!(self.out, "Answer: {}", safe(&t))?,
+                Body::Notice(notice) => match notice {
+                    Notice::CancelRejected(reason) => writeln!(self.out, "Rejected {reason:?}")?,
+                    Notice::CancelFailed(reason) => writeln!(self.out, "Failed {reason:?}")?,
+                    Notice::DeliveryUncertain => writeln!(self.out, "Delivery uncertain")?,
+                    Notice::SendStopped => writeln!(self.out, "Sending stopped")?,
+                    Notice::ProviderFailed {
+                        provider, error, ..
+                    } => writeln!(self.out, "Provider {provider}: {error:?}")?,
+                    Notice::Cancelled => writeln!(self.out, "Cancelled")?,
+                },
             }
         }
         Ok(())
@@ -344,50 +341,62 @@ impl<W: Write> PlainTerminal<W> {
 }
 
 impl<W: Write> View for PlainTerminal<W> {
-    fn render(&mut self, _state: &State, change: Change) -> Result<()> {
-        if let Change::Directory(list) = change {
-            return Ok(self.directory(list, true)?);
-        }
-        if let Change::Draft { dialog, text } = change {
-            return Ok(self.draft(dialog, &text)?);
-        }
-        if let Change::Row { dialog, row } = change {
-            return Ok(self.row(dialog, row)?);
-        }
-        if let Change::Answer {
-            dialog,
-            text,
-            previous,
-        } = change
-        {
-            let suffix = text.strip_prefix(&previous).unwrap_or(&text);
-            if self.printing == Some(dialog) {
-                writeln!(self.out, "{}", safe(suffix))?;
-                self.printing = None;
-            } else if !suffix.is_empty() {
-                self.newline()?;
-                writeln!(self.out, "[{}] {}", &dialog.to_string()[..8], safe(suffix))?;
-            }
-            return Ok(());
-        }
-        self.newline()?;
+    fn render(&mut self, change: Change) -> Result<()> {
         match change {
-            Change::Selected(id) => writeln!(self.out, "Dialog {id}")?,
-            Change::Reply(reply) => match reply {
-                Reply::Selected(id) => writeln!(self.out, "Dialog {id}")?,
-                Reply::ProviderAdded(name) => writeln!(self.out, "Provider {name} added")?,
-                Reply::AgentAdded(name) => writeln!(self.out, "Agent {name} added")?,
-                Reply::Directory(list) => self.directory(list, false)?,
-                Reply::Queued(id) => writeln!(self.out, "Queued {id}")?,
-                Reply::SwitchQueued => writeln!(self.out, "Switch queued")?,
-                Reply::Submitted | Reply::History(_) => {}
-            },
-            Change::History(pieces) => self.history(pieces)?,
-            Change::Error(err) => eprintln!("{}", safe(&err)),
-            Change::Row { .. }
-            | Change::Draft { .. }
-            | Change::Answer { .. }
-            | Change::Directory(_) => {}
+            Change::Draft { dialog, text } => return Ok(self.draft(dialog, &text)?),
+            Change::Row { dialog, row } => return Ok(self.row(dialog, row)?),
+            Change::Profiles { list, first: true } => self.profiles = list,
+            Change::Profiles { list, .. } => self.profiles(list, true)?,
+            Change::Answer {
+                dialog,
+                text,
+                previous,
+            } => {
+                let suffix = text.strip_prefix(&previous).unwrap_or(&text);
+                if self.printing == Some(dialog) {
+                    writeln!(self.out, "{}", safe(suffix))?;
+                    self.printing = None;
+                } else if !suffix.is_empty() {
+                    self.newline()?;
+                    writeln!(self.out, "[{}] {}", &dialog.to_string()[..8], safe(suffix))?;
+                }
+            }
+            Change::Done => {}
+            Change::Connection(now) => {
+                // The reason can change while we keep trying.
+                let offline = now != Connection::Online;
+                if offline != self.offline {
+                    self.offline = offline;
+                    self.newline()?;
+                    match now {
+                        Connection::Online => writeln!(self.out, "Connected to Machine again")?,
+                        Connection::Offline(reason) => {
+                            writeln!(self.out, "{}. Reconnecting", safe(&reason))?
+                        }
+                    }
+                }
+            }
+            change => {
+                self.newline()?;
+                match change {
+                    Change::Selected(id) => writeln!(self.out, "Dialog {id}")?,
+                    Change::ProfileAdded(name) => writeln!(self.out, "Provider {name} added")?,
+                    Change::AgentAdded(name) => writeln!(self.out, "Agent {name} added")?,
+                    Change::Queued(id) => writeln!(self.out, "Queued {id}")?,
+                    Change::SwitchQueued => writeln!(self.out, "Switch queued")?,
+                    Change::List {
+                        dialogs,
+                        agents,
+                        profiles,
+                    } => {
+                        self.profiles(profiles, false)?;
+                        self.list(dialogs, agents)?;
+                    }
+                    Change::History(messages) => self.history(messages)?,
+                    Change::Error(err) => eprintln!("{}", safe(&err)),
+                    _ => {}
+                }
+            }
         }
         Ok(())
     }
@@ -421,26 +430,37 @@ mod tests {
     fn notices_never_interrupt_a_streamed_line() -> Result<()> {
         let mut view = PlainTerminal::new(mpsc::channel(1).1, Vec::new());
         let id = Uuid::from_u128(5);
-        let state = State::new(meissa_interactive::Store::memory()?);
-        view.render(
-            &state,
-            Change::Draft {
-                dialog: id,
-                text: "пр".into(),
-            },
-        )?;
-        view.render(&state, Change::Reply(Reply::Queued(id)))?;
-        view.render(
-            &state,
-            Change::Answer {
-                dialog: id,
-                text: "привет".into(),
-                previous: "пр".into(),
-            },
-        )?;
+        view.render(Change::Draft {
+            dialog: id,
+            text: "пр".into(),
+        })?;
+        view.render(Change::Queued(id))?;
+        view.render(Change::Answer {
+            dialog: id,
+            text: "привет".into(),
+            previous: "пр".into(),
+        })?;
         assert_eq!(
             String::from_utf8(view.out)?,
             "[00000000] пр\nQueued 00000000-0000-0000-0000-000000000005\n[00000000] ивет\n"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_long_outage_is_announced_once() -> Result<()> {
+        let mut view = PlainTerminal::new(mpsc::channel(1).1, Vec::new());
+        for state in [
+            Connection::Online,
+            Connection::Offline("Machine disconnected".into()),
+            Connection::Offline("Cannot connect".into()),
+            Connection::Online,
+        ] {
+            view.render(Change::Connection(state))?;
+        }
+        assert_eq!(
+            String::from_utf8(view.out)?,
+            "Machine disconnected. Reconnecting\nConnected to Machine again\n"
         );
         Ok(())
     }

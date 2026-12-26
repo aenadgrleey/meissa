@@ -11,7 +11,9 @@ One word per thing. If a doc, a chat or the code needs a new word, add it here f
 - **InteractiveApp**: optional Rust code shared by desktop and terminal clients. It manages selection, drafts and user actions.
 - **TUI**: the terminal user interface. It is the [terminal Remote](cli.md) and owns the current selection, input and display.
 - **[Shared Core](../core/README.md)**: the local data and event delivery layer shared by nodes on one device. It manages access to the journal and subscriptions.
-- **MeissaClient**: the interface a node uses to append events, query data and observe changes through Shared Core.
+- **[MeissaClient](../remote/client/README.md)**: what a Remote's screen works with. It hides loading, holes and the connection.
+- **Storage** and **Actor**: the two halves of MeissaClient. Storage shows data and keeps it current. Actor asks Machine to change it.
+- **MachineClient**: one raw connection to Machine for programs that follow events.
 - **Default endpoint**: the per-user Unix domain socket at `~/.meissa/default.sock` for local clients in separate processes.
 
 ## Providers and sign-in

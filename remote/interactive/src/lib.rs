@@ -1,16 +1,16 @@
 //! Optional interaction logic for desktop and terminal views.
-use anyhow::{Context, Result, bail, ensure};
-use dialog_events::{DialogId, rows::Key};
-pub use meissa_core::Setting;
-pub use meissa_core::{Directory, Interaction, ProfileCommand, Registration, Reply, rows};
-use meissa_core::{MeissaClient, Update};
-pub use meissa_remote_store::{Piece, Store};
+use anyhow::{Context, Result, ensure};
+use meissa_client::{
+    ALL, Connection, DialogId, Live, MeissaClient, MessageRow, ProviderInfo, Rows,
+};
+pub use meissa_core::{ProfileCommand, Registration, Setting};
 use std::future::Future;
 
-mod state;
-pub use state::{Change, State, happened};
+mod news;
+pub use news::{Change, happened, news};
 
-const PAGE: u32 = 200;
+/// How much of an open dialog a window keeps ready.
+const ROWS: u32 = 50;
 
 #[derive(Debug)]
 pub enum Intent {
@@ -29,154 +29,211 @@ pub enum Intent {
     ResumeProvider(String),
 }
 
-#[derive(Debug)]
-pub enum Effect {
-    Machine(Interaction),
-    Select(DialogId),
-    History(DialogId),
-}
-
 pub trait View {
     /// The change lets append-only views update without repainting old text.
-    fn render(&mut self, state: &State, change: Change) -> Result<()>;
+    fn render(&mut self, change: Change) -> Result<()>;
     /// None detaches this view. A dropped wait must leave unread input intact.
     fn next_intent(&mut self) -> impl Future<Output = Result<Option<Intent>>>;
+}
+
+/// A dialog this window has opened. It stays current until the window closes.
+struct Opened {
+    id: DialogId,
+    rows: Live<Rows<MessageRow>>,
+    shown: Vec<MessageRow>,
 }
 
 pub struct InteractiveApp<V> {
     client: MeissaClient,
     view: V,
-    state: State,
+    selected: Option<DialogId>,
+    opened: Vec<Opened>,
+    profiles: Live<Rows<ProviderInfo>>,
+    connection: Live<Connection>,
 }
 
 impl<V: View> InteractiveApp<V> {
-    pub fn new(client: MeissaClient, store: Store, view: V) -> Self {
+    pub fn new(client: MeissaClient, view: V) -> Self {
         Self {
+            profiles: client.storage.profiles(),
+            connection: client.connection(),
             client,
             view,
-            state: State::new(store),
+            selected: None,
+            opened: Vec::new(),
         }
     }
 
-    pub fn state(&self) -> &State {
-        &self.state
+    pub fn selected(&self) -> Option<DialogId> {
+        self.selected
     }
 
     pub async fn dispatch(&mut self, intent: Intent) -> Result<()> {
         let change = self
             .resolve(intent)
             .await
-            .unwrap_or_else(|err| Change::Error(err.to_string()));
-        if let Change::Selected(id) | Change::Reply(Reply::Selected(id)) = &change {
-            self.state.selected = Some(*id);
-        }
-        match change {
-            Change::Reply(Reply::Submitted) => Ok(()),
-            change => self.view.render(&self.state, change),
-        }
+            .unwrap_or_else(|err| Change::Error(format!("{err:#}")));
+        self.view.render(change)
     }
 
     async fn resolve(&mut self, intent: Intent) -> Result<Change> {
-        match self.state.decide(intent)? {
-            Effect::Select(id) => {
-                self.follow(id).await?;
-                Ok(Change::Selected(id))
+        let selected = || self.selected.context("Select a dialog first");
+        let MeissaClient { storage, actor, .. } = &self.client;
+        match intent {
+            Intent::Register(Registration::Agent {
+                name,
+                provider,
+                instructions,
+            }) => {
+                actor.add_agent(&name, provider, instructions).await?;
+                return Ok(Change::AgentAdded(name));
             }
-            Effect::History(id) => self.history(id).await,
-            Effect::Machine(request) => {
-                let reply = self.client.dispatch(request).await?;
-                if let Reply::Selected(id) = &reply {
-                    self.follow(*id).await?;
-                }
-                Ok(Change::Reply(reply))
+            Intent::Register(profile) => return self.add_profile(profile).await,
+            Intent::Profile(command) => match command {
+                ProfileCommand::Refresh(name) => actor.check_profiles(name).await?,
+                ProfileCommand::SignIn(name) => actor.sign_in(name).await?,
+                ProfileCommand::SignOut(name) => actor.sign_out(name).await?,
+                ProfileCommand::Rename(name, new) => actor.rename_profile(name, new).await?,
+                ProfileCommand::Delete(name) => actor.delete_profile(name).await?,
+            },
+            Intent::ConfigureAgent(agent, setting) => match setting {
+                Setting::Profile(name) => actor.set_agent_profile(agent, name).await?,
+                Setting::Model(model) => actor.set_agent_model(agent, model).await?,
+                Setting::Instructions(text) => actor.set_agent_instructions(agent, text).await?,
+            },
+            Intent::ConfigureSegment(setting) => match setting {
+                Setting::Profile(name) => actor.set_profile(selected()?, name).await?,
+                Setting::Model(model) => actor.set_model(selected()?, model).await?,
+                Setting::Instructions(text) => actor.set_instructions(selected()?, text).await?,
+            },
+            Intent::List => {}
+            Intent::NewDialog(agent) => {
+                let id = actor.create_dialog(agent).await?;
+                return self.select(id).await;
+            }
+            Intent::SelectDialog(id) => return self.select(id).await,
+            Intent::History => {
+                let all = storage.messages(selected()?, ALL);
+                return Ok(Change::History(all.get().await?));
+            }
+            Intent::Send(text) => {
+                let id = actor.send(selected()?, text).await?;
+                return Ok(Change::Queued(id));
+            }
+            Intent::SwitchAgent(agent) => {
+                actor.switch_agent(selected()?, agent).await?;
+                return Ok(Change::SwitchQueued);
+            }
+            Intent::Cancel => {
+                actor.cancel(selected()?).await?;
+                return Ok(Change::Done);
+            }
+            Intent::Retry => {
+                actor.retry(selected()?).await?;
+                return Ok(Change::Done);
+            }
+            Intent::ResumeProvider(name) => {
+                actor.resume_profile(name).await?;
+                return Ok(Change::Done);
             }
         }
+        // Commands that change settings show the result as a whole.
+        Ok(Change::List {
+            dialogs: storage.dialogs().get().await?.rows,
+            agents: storage.agents().get().await?.rows,
+            profiles: storage.profiles().get().await?.rows,
+        })
     }
 
-    async fn follow(&mut self, dialog: DialogId) -> Result<()> {
-        let held = self.state.store.held(dialog)?;
-        self.client.rows().follow(dialog, held).await
-    }
-
-    /// Fill every hole first. Replies come after the rows, so once a request is
-    /// answered, everything Machine had by then is already in the queue.
-    async fn history(&mut self, dialog: DialogId) -> Result<Change> {
-        self.follow(dialog).await?;
-        self.catch_up()?;
-        while let Some(below) = self.hole(dialog)? {
-            self.client.rows().older(dialog, below, PAGE).await?;
-            self.catch_up()?;
-            ensure!(
-                self.hole(dialog)? != Some(below),
-                "Machine did not send older messages"
-            );
-        }
-        Ok(Change::History(self.state.store.pieces(dialog)?))
-    }
-
-    fn hole(&self, dialog: DialogId) -> Result<Option<Key>> {
-        let held = self.state.store.held(dialog)?.unwrap_or_default();
-        let ends = held.stretches.iter().map(|s| s.lo);
-        Ok(ends.into_iter().find(|lo| *lo > Key::START))
-    }
-
-    fn catch_up(&mut self) -> Result<()> {
-        while let Some(update) = self.client.buffered() {
-            self.show(update)?;
-        }
-        Ok(())
-    }
-
-    fn show(&mut self, update: Update) -> Result<()> {
-        let changes = match update {
-            Update::Rows(batch) => self.state.apply(batch)?,
-            Update::Draft(draft) => self.state.extend(draft)?.into_iter().collect(),
-            Update::Directory(list) => vec![Change::Directory(list)],
-            Update::Event(_) | Update::Approval(_) => bail!("Unexpected update"),
+    async fn add_profile(&self, registration: Registration) -> Result<Change> {
+        let actor = &self.client.actor;
+        let name = match registration {
+            Registration::Codex { name } => {
+                actor.add_chatgpt(&name).await?;
+                name
+            }
+            Registration::OpenAi { name, account } => {
+                actor.add_openai(&name, account).await?;
+                name
+            }
+            Registration::OpenAiApiKey { name, key_name } => {
+                actor.add_api_key(&name, key_name).await?;
+                name
+            }
+            Registration::Claude {
+                name,
+                binary,
+                home,
+                anthropic_profile_name: profile,
+            } => {
+                actor.add_claude(&name, binary, home, profile).await?;
+                name
+            }
+            Registration::Agent { .. } => unreachable!("Handled by the caller"),
         };
-        for change in changes {
-            self.view.render(&self.state, change)?;
+        Ok(Change::ProfileAdded(name))
+    }
+
+    /// An unknown dialog leaves the previous selection in place.
+    async fn select(&mut self, id: DialogId) -> Result<Change> {
+        if self.opened.iter().all(|open| open.id != id) {
+            let rows = self.client.storage.messages(id, ROWS);
+            // What is already in the dialog is not news.
+            let now = rows.get().await?;
+            ensure!(now.is_complete, "Machine is not running");
+            let shown = now.rows;
+            self.opened.push(Opened { id, rows, shown });
         }
-        Ok(())
+        self.selected = Some(id);
+        Ok(Change::Selected(id))
     }
 
     pub async fn run(&mut self) -> Result<()> {
-        let known = self.state.store.known()?;
-        self.client.rows().sync(known).await?;
-        self.client.directory().subscribe_with_snapshot().await?;
-        self.catch_up()?;
+        // Printed only when they change.
+        let known = self.profiles.next().await?.rows;
+        self.view.render(Change::Profiles {
+            list: known,
+            first: true,
+        })?;
+        self.connection.next().await?;
         loop {
+            let rows = async {
+                if self.opened.is_empty() {
+                    std::future::pending().await
+                }
+                let waits = self
+                    .opened
+                    .iter_mut()
+                    .map(|open| Box::pin(open.rows.next()));
+                let (next, at, _) = futures_util::future::select_all(waits).await;
+                (at, next)
+            };
             tokio::select! {
+                // Say that Machine is back before showing what it sent.
+                biased;
+                connection = self.connection.next() => {
+                    self.view.render(Change::Connection(connection?))?;
+                }
                 input = self.view.next_intent() => match input? {
                     Some(intent) => self.dispatch(intent).await?,
                     None => return Ok(()),
                 },
-                update = self.client.next_update() => self.show(update?)?,
+                (at, next) = rows => {
+                    let next = next?;
+                    // Rows that are still loading would look new when they come.
+                    if next.is_complete {
+                        let open = &mut self.opened[at];
+                        for change in news(open.id, &open.shown, &next.rows) {
+                            self.view.render(change)?;
+                        }
+                        open.shown = next.rows;
+                    }
+                }
+                list = self.profiles.next() => {
+                    self.view.render(Change::Profiles { list: list?.rows, first: false })?;
+                }
             }
         }
-    }
-}
-
-impl State {
-    pub fn decide(&self, intent: Intent) -> Result<Effect> {
-        let selected = || self.selected.context("Select a dialog first");
-        Ok(Effect::Machine(match intent {
-            Intent::Register(registration) => Interaction::Register(registration),
-            Intent::Profile(command) => Interaction::Profile(command),
-            Intent::ConfigureAgent(agent, setting) => Interaction::ConfigureAgent(agent, setting),
-            Intent::ConfigureSegment(setting) => {
-                Interaction::ConfigureSegment(selected()?, setting)
-            }
-            Intent::List => Interaction::List,
-            Intent::NewDialog(agent) => Interaction::NewDialog(agent),
-            Intent::SelectDialog(id) => return Ok(Effect::Select(id)),
-            Intent::History => return Ok(Effect::History(selected()?)),
-            Intent::Send(text) => Interaction::Send(selected()?, text),
-            Intent::SwitchAgent(agent) => Interaction::SwitchAgent(selected()?, agent),
-            Intent::Cancel => Interaction::Cancel(selected()?),
-            Intent::Retry => Interaction::Retry(selected()?),
-            Intent::ResumeProvider(name) => Interaction::ResumeProvider(name),
-        }))
     }
 }
 

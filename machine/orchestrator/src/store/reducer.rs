@@ -80,11 +80,12 @@ pub(super) fn reduce(tx: &Transaction<'_>, record: &Record) -> Result<()> {
                 )?
                 .execute(params![seq, dialog])?;
             ensure!(closed > 0, "Answer without a matching start");
+            // The row keeps the ID its unfinished text was shown under.
             run(
                 tx,
                 "INSERT INTO messages(seq,version,place,dialog,id,kind,status,text,answer,segment)
                  SELECT ?1,?1,?1,id,?2,'answer','done',?3,?1,segment FROM dialogs WHERE id=?4",
-                params![seq, id, text, dialog],
+                params![seq, cause, text, dialog],
             )?;
         }
         Event::SummaryFinished { covers_up_to } => {

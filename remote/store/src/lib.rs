@@ -3,7 +3,7 @@
 use anyhow::{Result, ensure};
 use dialog_events::{
     DialogId,
-    rows::{Batch, DialogRow, Held, Known, MessageRow, Stretch},
+    rows::{Batch, DialogRow, Held, Key, Known, MessageRow, Stretch},
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{collections::HashSet, fs::File, os::unix::fs::OpenOptionsExt, path::Path};
@@ -30,6 +30,19 @@ const SCHEMA: &str = "
 pub struct Piece {
     pub stretch: Stretch,
     pub rows: Vec<MessageRow>,
+}
+
+/// The newest loaded part of a dialog, cut to the requested number of rows.
+#[derive(Debug, Default)]
+pub struct Newest {
+    /// In reading order.
+    pub rows: Vec<MessageRow>,
+    /// More rows of this part are stored here.
+    pub more: bool,
+    /// The part ends here, and what comes before it is not loaded.
+    pub hole: Option<Key>,
+    /// This part reaches the start of the dialog.
+    pub start: bool,
 }
 
 pub struct Store {
@@ -158,6 +171,11 @@ impl Store {
         Ok(())
     }
 
+    /// Machine stopped sending this dialog. Its version stays where it is.
+    pub fn leave(&mut self, dialog: DialogId) {
+        self.live.remove(&dialog);
+    }
+
     pub fn is_live(&self, dialog: DialogId) -> bool {
         self.live.contains(&dialog)
     }
@@ -178,6 +196,33 @@ impl Store {
             .query_row([id.to_string()], |r| r.get(0))
             .optional()?;
         Ok(row.map(|row| serde_json::from_str(&row)).transpose()?)
+    }
+
+    pub fn newest(&self, dialog: DialogId, limit: u32) -> Result<Newest> {
+        let held = self.held(dialog)?.unwrap_or_default();
+        let Some(Stretch { lo, .. }) = held.stretches.first() else {
+            return Ok(Newest::default());
+        };
+        let mut query = self.db.prepare_cached(
+            "SELECT row FROM messages WHERE dialog=? AND (place,seq)>=(?,?)
+             ORDER BY place DESC,seq DESC LIMIT ?",
+        )?;
+        let mut rows = query
+            .query_map(
+                params![dialog.to_string(), lo.place, lo.seq, i64::from(limit) + 1],
+                |r| r.get::<_, String>(0),
+            )?
+            .map(|row| Ok(serde_json::from_str(&row?)?))
+            .collect::<Result<Vec<MessageRow>>>()?;
+        let more = rows.len() > limit as usize;
+        rows.truncate(limit as usize);
+        rows.reverse();
+        Ok(Newest {
+            rows,
+            more,
+            hole: (*lo > Key::START).then_some(*lo),
+            start: *lo == Key::START,
+        })
     }
 
     /// The loaded parts in reading order, oldest first.

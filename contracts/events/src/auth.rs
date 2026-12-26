@@ -137,7 +137,7 @@ pub enum Setting {
     Instructions(String),
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Default, Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AgentSettings {
     pub profile: Option<String>,
     pub model: Option<String>,

@@ -6,26 +6,21 @@ A Remote is a [node](../docs/glossary.md#parts-of-the-system) that reads [rows](
 
 [meissa-interactive](interactive/src/lib.rs) is an optional Rust implementation of the interaction logic for desktop and terminal. Its MVI loop, intents, effects and view interface are private to those applications. Each window has its own selection, subscriptions and drafts, even when two windows share a dialog.
 
-The [terminal process](../cli/src/main.rs) gives each `InteractiveApp` a [MeissaClient](../core/src/socket.rs) and a temporary [PlainTerminal](../cli/src/terminal.rs). The terminal owns slash commands and formatting. The app owns [selection and unfinished answers](interactive/src/state.rs). A [store](store/src/lib.rs) keeps the rows, in memory for the terminal. A Remote on another device can keep it in a file and open dialogs offline. Machine owns execution.
+The [terminal process](../cli/src/main.rs) gives each `InteractiveApp` a [MeissaClient](client/README.md) and a temporary [PlainTerminal](../cli/src/terminal.rs). The terminal owns slash commands and formatting. The app owns the selection and the dialogs opened in this window. The client shows data through its `storage`, changes it through its `actor` and hides everything about delivery. Machine owns execution.
 
 ```mermaid
 flowchart LR
-    view["PlainTerminal"] -->|Intent| decide["State.decide"]
-    decide -->|Machine interaction| client["MeissaClient"]
-    decide -->|Local selection| view
+    view["PlainTerminal"] -->|Intent| app["InteractiveApp"]
+    app -->|Actions and queries| client["MeissaClient"]
     client <-->|Unix socket| host["Machine host"]
     host <--> store[("MachineStore")]
-    client -->|Rows| rows[("Row store")]
-    rows -->|What is new| view
-    client -->|Replies| view
-    decide -->|History| rows
+    client -->|Current rows| news["news"]
+    news -->|What to add to the screen| view
 ```
 
-The Remote turns rows on, names the version it has and receives what changed in the list of dialogs. `/use ID` also follows that dialog. Machine sends the changes in the loaded parts and the newest page. If the two do not meet, a hole stays between them until `/history` fills it. An unknown ID leaves the previous selection in place.
+`/use ID` asks for the newest 50 rows of that dialog and keeps them current. An unknown ID leaves the previous selection in place. A terminal cannot repaint what it has printed, so [news](interactive/src/news.rs) compares two answers of the storage and returns only what is new. A graphical view can draw the value as it is.
 
-For example, typing `/switch reviewer` produces `Intent::SwitchAgent`. The app resolves the selected dialog before issuing an effect. Machine queues the switch, and its row shows whether it waits, runs or is done. A future button can emit the same intent.
-
-A view returns intents and renders changes. The change argument lets a line-oriented terminal print just the new output. The app works out nothing from events. It drops a piece of an answer whose attempt has ended, and the finished answer arrives as a row.
+For example, typing `/switch reviewer` produces `Intent::SwitchAgent`. The app adds the selected dialog and calls `switch_agent`. Machine queues the switch, and its row shows whether it waits, runs or is done. A future button can emit the same intent.
 
 Closing a view disconnects that client. The [two-terminal test](../cli/tests/processes.rs) verifies that another process receives the final answer and can retrieve it from history. Both [programmatic clients](../docs/cli.md#programmatic-clients) use the same socket without loading a view.
 

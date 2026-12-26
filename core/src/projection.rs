@@ -1,5 +1,5 @@
 //! One dedicated feed can drive multiple independent latest-value subscriptions.
-use crate::{AgentSettings, Directory, MeissaClient, ProviderInfo, Update, api};
+use crate::{AgentSettings, Directory, MachineClient, ProviderInfo, Update, api};
 use anyhow::{Result, bail};
 use dialog_events::{DialogId, Segment};
 use serde_json::{Value, json};
@@ -19,7 +19,7 @@ impl api::Catalog<'_> {
     }
 }
 
-impl MeissaClient {
+impl MachineClient {
     /// Consumes a dedicated session. Use another client for commands and approvals.
     pub async fn observe(mut self) -> Result<Observer> {
         let initial = self.directory().subscribe_with_snapshot().await?;
@@ -68,7 +68,7 @@ macro_rules! projections {
         pub enum Projection { $($service,)* }
 
         impl Projection {
-            pub async fn get(self, client: &mut MeissaClient) -> Result<Value> {
+            pub async fn get(self, client: &mut MachineClient) -> Result<Value> {
                 match self {
                     $(Self::$service => Ok(serde_json::to_value(client.$method().get().await?)?),)*
                 }

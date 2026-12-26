@@ -51,6 +51,8 @@ The [Machine implementation](dialog-scheduling.md) projects pending work and use
 
 ## Decided rules
 
+**Every Remote works through one client.** Decided by Nash on 2026-12-26. [MeissaClient](../remote/client/README.md) has a `storage` that shows data and an `actor` that asks Machine to change it. Holes, versions and the connection are hidden inside. An answer of the storage only says whether everything asked for is here. Mini-apps will get raw access to both. The terminal uses it. Android will too if a trial shows a good Kotlin API.
+
 **A Remote only sends commands.** Machine is the only writer of shared data. A Remote with a local store saves a command, shows its expected result at once and sends it when Machine is reachable. The first terminal Remote requires a running local host even when offline.
 
 **Both sides must be online at the same time.** If Machine sleeps, a command waits on the phone. Android and iOS may not let the app send it in the background, so it can wait until the user opens the app again. Nash accepted this in exchange for having no data server.
@@ -117,7 +119,7 @@ Decided 2026-12-25 as the direction. The [query sync spike](../experiments/query
 - **After a break** the Remote names the version it has and gets the difference. If it is too far behind, it gets a fresh result.
 - **Commands work offline.** A read applies unsent commands on top of the rows. A command can check that the data has not changed since. If it has, Machine refuses the command with a reason. An action with arbitrary code waits for Machine, and its result is not predicted.
 - **Mini-apps need no code on the Remote.** Their tables are copied whole, and their actions are descriptions both sides can run.
-- **Long lists load in parts.** The Remote remembers which stretches of a dialog it has. Whatever lies between them is a hole that the screen shows and can fill. A closed dialog stays on the device and opens offline.
+- **Long lists load in parts.** The Remote remembers which stretches of a dialog it has. Whatever lies between them is a hole. The [storage](../remote/client/README.md#storage) returns only the rows after it, says that the answer is not complete and loads the rest. A closed dialog stays on the device and opens offline.
 - **Search and totals run on Machine**, because a Remote does not hold all the data. A search is a query with a limit. A counter is an ordinary row that Machine updates in the same transaction as the data it counts. Without a connection, search covers only what is loaded, and the screen says so.
 - **The protocol does not carry SQL.** Rows, versions and queries travel as data, so the database can change later.
 

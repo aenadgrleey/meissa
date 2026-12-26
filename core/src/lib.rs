@@ -11,7 +11,7 @@ mod socket;
 pub use api::Interaction as Request;
 pub use api::{Access, Interaction, MachineInput, Reply, describe, describe_group};
 pub use projection::{Observer, Projection, Subscription};
-pub use socket::{Connection, Frame, MeissaClient, ServerConnection, Update, local_pair};
+pub use socket::{Connection, Frame, MachineClient, ServerConnection, Update, local_pair};
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum Registration {
