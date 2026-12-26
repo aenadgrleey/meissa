@@ -83,8 +83,7 @@ impl ProviderAvailability {
     pub(crate) fn next(&self) -> Option<(&str, i64)> {
         self.0
             .iter()
-            // Old journals may have stored a resume deadline for a usage
-            // rejection. Only transient throttles permit timed resumption.
+            // Only transient throttles permit timed resumption, never a usage limit.
             .filter(|(_, (error, _))| matches!(error, ProviderError::RateLimited { .. }))
             .filter_map(|(id, (_, until))| Some((id.as_str(), (*until)?)))
             .min_by_key(|(_, t)| *t)

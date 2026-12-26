@@ -57,7 +57,7 @@ impl MachineOrchestrator {
         tokio::select! {
             // Drain committed records before shutdown or a time-based decision.
             biased;
-            seq = self.scheduling.changed() => Ok(Some(Input::JournalChanged { last_seq: seq? })),
+            changed = self.scheduling.changed() => changed.map(|()| Some(Input::JournalChanged)),
             _ = self.store.auth.notified() => Ok(Some(Input::Tick(clock::now_ms()?))),
             _ = shutdown.cancelled(), if self.executor.is_idle() => Ok(None),
             _ = ticks.tick() => Ok(Some(Input::Tick(clock::now_ms()?))),
@@ -66,8 +66,14 @@ impl MachineOrchestrator {
 
     fn update(&mut self, input: Input) -> Result<State<'_>> {
         self.executor.check_tasks()?;
-        self.scheduling
-            .update(input, |id, seq| self.executor.active_at(id, seq))
+        Ok(match input {
+            Input::Tick(at) => self.scheduling.at(at.div_euclid(1000)),
+            Input::JournalChanged => {
+                let through = self.scheduling.refresh()?;
+                self.executor.release(through);
+                self.scheduling.open_work(|id| self.executor.is_active(id))
+            }
+        })
     }
 
     fn execute(&mut self, effect: Effect) -> Result<()> {
@@ -105,7 +111,7 @@ mod tests {
             .next_input(&shutdown, &mut ticks)
             .await?
             .unwrap();
-        assert!(matches!(input, Input::JournalChanged { last_seq: 0 }));
+        assert!(matches!(input, Input::JournalChanged));
         orchestrator.update(input)?;
 
         tokio::time::advance(Duration::from_secs(10)).await;
@@ -170,7 +176,7 @@ mod tests {
             .next_input(&shutdown, &mut ticks)
             .await?
             .unwrap();
-        assert!(matches!(input, Input::JournalChanged { .. }));
+        assert!(matches!(input, Input::JournalChanged));
         assert!(decide(orchestrator.update(input)?).is_empty());
         assert!(decide(orchestrator.update(Input::Tick(due + 1000))?).is_empty());
         assert_eq!(store.journal().since(last_seq)?.len(), 1);
@@ -209,9 +215,10 @@ mod tests {
             let through = store.append(id, Event::Message(first, "A".into()))?;
 
             // Discard one wake before applying it. The same prefix is still available.
-            assert!(
-                matches!(orchestrator.next_input(&shutdown, &mut ticks).await?, Some(Input::JournalChanged { last_seq: n }) if n == through)
-            );
+            assert!(matches!(
+                orchestrator.next_input(&shutdown, &mut ticks).await?,
+                Some(Input::JournalChanged)
+            ));
             let input = tokio::time::timeout(
                 Duration::from_secs(1),
                 orchestrator.next_input(&shutdown, &mut ticks),
@@ -223,7 +230,7 @@ mod tests {
             assert!(effects.iter().any(|effect| matches!(effect,
                 Effect::Dialog(dialog, DialogEffect::Send(ids)) if *dialog == id && ids == &[first])));
             assert_eq!(orchestrator.scheduling.applied_through(), Some(through));
-            assert_eq!(orchestrator.scheduling.dialog(id)?.pending().count(), 1);
+            assert_eq!(orchestrator.scheduling.dialog(id)?.queue.len(), 1);
 
             // The driver persists its selection after B arrived. No answer was committed.
             store.commit(
@@ -258,41 +265,32 @@ mod tests {
                 .iter()
                 .any(|effect| matches!(effect, Effect::Dialog(_, DialogEffect::Send(_))))
         );
-        assert_eq!(orchestrator.scheduling.dialog(id)?.pending().count(), 2);
+        assert_eq!(orchestrator.scheduling.dialog(id)?.queue.len(), 2);
 
         // The selection stays pending until the worker commits its result.
         let result = Entry::from(Event::Answer {
             text: "confirmed".into(),
         })
-        .caused_by(
-            orchestrator
-                .scheduling
-                .dialog(id)?
-                .flight
-                .as_ref()
-                .unwrap()
-                .id,
-        );
-        // An old wake reads the latest committed snapshot. A is already consumed,
-        // and a second observation of that same revision must not resend B.
-        let stale = store.append(id, Event::Retry)?;
+        .caused_by(orchestrator.scheduling.dialog(id)?.attempt.unwrap().id);
+        // A pass reads the latest tables. A is already consumed, and B is still open.
+        let before = store.append(id, Event::Retry)?;
         orchestrator.executor.claim_dispatch()?;
         orchestrator.executor.start(id, |_| async move { result })?;
         orchestrator.executor.drain().await?;
-        let effects = decide(orchestrator.update(Input::JournalChanged { last_seq: stale })?);
+        let effects = decide(orchestrator.update(Input::JournalChanged)?);
         let committed = *store.subscribe().borrow();
-        assert!(committed > stale);
+        assert!(committed > before);
         assert_eq!(orchestrator.scheduling.applied_through(), Some(committed));
         assert!(orchestrator.executor.is_idle());
-        assert_eq!(orchestrator.scheduling.dialog(id)?.pending().count(), 1);
+        assert_eq!(orchestrator.scheduling.dialog(id)?.queue.len(), 1);
         assert!(matches!(effects.as_slice(),
             [Effect::Dialog(_, DialogEffect::Send(ids))] if ids == &[later]));
-        assert!(
-            decide(orchestrator.update(Input::JournalChanged {
-                last_seq: committed
-            })?)
-            .is_empty()
-        );
+        // Once B has a task, another pass must not send it again.
+        orchestrator
+            .executor
+            .start(id, |_| std::future::pending::<Entry>())?;
+        store.append(id, Event::Retry)?;
+        assert!(decide(orchestrator.update(Input::JournalChanged)?).is_empty());
         Ok(())
     }
 }

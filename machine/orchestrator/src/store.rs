@@ -2,12 +2,12 @@
 mod events;
 pub(crate) mod profiles;
 mod projections;
-mod snapshot;
+mod reducer;
 
 pub(crate) use events::Entry;
 pub use events::EventStore;
 pub use projections::ProjectionStore;
-pub(crate) use snapshot::Snapshot;
+pub(crate) use projections::Snapshot;
 
 use crate::clock::now_ms;
 use anyhow::{Context, Result, bail, ensure};
@@ -51,9 +51,9 @@ impl MachineStore {
             .context("Cannot acquire exclusive access to the Machine database")?;
         let machine_id = crate::schema::init(&mut db)?;
         let journal = EventStore::new(db, machine_id);
-        let last = journal.last_seq()?;
-        let projections = ProjectionStore::open(journal.clone(), last)?;
-        let store = Self {
+        let last = EventStore::last_seq(&journal.db())?;
+        let projections = ProjectionStore::open(journal.clone())?;
+        Ok(Self {
             auth: Default::default(),
             journal,
             projections,
@@ -62,9 +62,7 @@ impl MachineStore {
             exec: Default::default(),
             owner: Default::default(),
             live: broadcast::channel(512).0,
-        };
-        store.import_profiles()?;
-        Ok(store)
+        })
     }
 
     /// Read committed records. Writes always go through the Machine transaction.
@@ -129,7 +127,7 @@ impl MachineStore {
         let mut db = self.db();
         let tx = db.transaction()?;
         ensure!(
-            EventStore::answer_active(&tx, dialog, start)?,
+            ProjectionStore::answer_active(&tx, dialog, start)?,
             "Answer is no longer active"
         );
         let (seq, _) = self.insert(&tx, dialog, Event::Cancel.into())?;
@@ -213,10 +211,11 @@ impl MachineStore {
                 _ => bail!("Only the orchestrator may publish results"),
             }
         }
-        EventStore::seed(&tx, dialog, turns)?;
-        let queued_while_stopped=matches!(event,Event::Message(..)) && tx.prepare_cached(
-            "SELECT 1 FROM dialog_states WHERE dialog=? AND json_extract(state,'$.blocked')=1 AND json_extract(state,'$.flight') IS NULL"
-        )?.exists([dialog.to_string()])?;
+        if let Event::Created(segment) = &event {
+            EventStore::seed(&tx, segment.id, turns)?;
+        }
+        let queued_while_stopped =
+            matches!(event, Event::Message(..)) && ProjectionStore::send_blocked(&tx, dialog)?;
         let (mut seq, cause) = self.insert(&tx, dialog, event.into())?;
         if queued_while_stopped {
             seq = self
@@ -259,7 +258,7 @@ impl MachineStore {
     fn insert(&self, tx: &Transaction<'_>, dialog: Uuid, entry: Entry) -> Result<(i64, EventId)> {
         let record = self.journal.insert(tx, dialog, entry)?;
         let position = (record.seq, record.envelope.id);
-        self.projections.apply(tx, record)?;
+        reducer::reduce(tx, &record)?;
         Ok(position)
     }
 

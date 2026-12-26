@@ -224,7 +224,7 @@ async fn json_lines_restart_switch_and_replay() -> Result<()> {
     assert_eq!(history.matches("Answer:").count(), 4, "{history}");
     assert_eq!(requests, server.prompts());
     stop(host).await?;
-    let db = rusqlite::Connection::open(home.join(".meissa/machine.db"))?;
+    let db = rusqlite::Connection::open(home.join(".meissa/meissa.db"))?;
     let distinct:i64=db.query_row("SELECT count(DISTINCT json_extract(d.payload,'$.native')) FROM driver_checkpoints d JOIN events e ON e.seq=d.seq WHERE e.dialog=?",[dialog],|r|r.get(0))?;
     assert_eq!(distinct, 3);
     Ok(())
@@ -469,7 +469,7 @@ async fn signing_out_survives_restart_and_keeps_the_other_profile_bound() -> Res
     run(home, "--tui", "/sign-in personal\n").await?;
     verify(home, "Authorized").await?;
     stop(host).await?;
-    let db = std::fs::read(home.join(".meissa/machine.db"))?;
+    let db = std::fs::read(home.join(".meissa/meissa.db"))?;
     assert!(
         !db.windows(b"synthetic-".len())
             .any(|part| part == b"synthetic-")

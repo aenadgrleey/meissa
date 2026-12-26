@@ -55,9 +55,11 @@ impl MachineStore {
         let provider: String = self
             .db()
             .query_row(
-                "SELECT b.profile_id FROM events e JOIN segment_bindings b ON b.dialog=e.dialog AND b.segment=coalesce(
-              json_extract(e.payload,'$.Switch.id'),json_extract(e.payload,'$.Created.id'))
-             WHERE e.dialog=? ORDER BY e.seq DESC LIMIT 1",
+                "SELECT b.profile_id FROM dialogs d JOIN segment_bindings b
+                 ON b.dialog=d.id AND b.segment=coalesce(
+                    (SELECT segment FROM messages WHERE dialog=d.id AND kind='switch'
+                     ORDER BY seq DESC LIMIT 1), d.segment)
+                 WHERE d.id=?",
                 [dialog.to_string()],
                 |r| r.get(0),
             )

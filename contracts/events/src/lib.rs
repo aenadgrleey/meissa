@@ -61,7 +61,7 @@ use uuid::Uuid;
 
 pub type EventId = Uuid;
 pub type DialogId = Uuid;
-/// Unix milliseconds. Zero means an unknown timestamp in a pre-envelope journal.
+/// Unix milliseconds.
 pub type Timestamp = i64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -294,27 +294,6 @@ pub enum DialogEvent {
     #[scope(owner_machine, other_machines)]
     #[retention(durable)]
     AgentConfigurationChanged { agent: String },
-
-    // Replay only. These formats include local sequence numbers or diagnostic text.
-    #[kind(fact)]
-    #[scope(owner_machine)]
-    #[retention(durable)]
-    #[serde(rename = "Dispatched", skip_serializing)]
-    LegacyStart {
-        segment: Uuid,
-        inputs: Vec<i64>,
-        summary_for: Option<i64>,
-    },
-    #[kind(fact)]
-    #[scope(owner_machine)]
-    #[retention(durable)]
-    #[serde(skip_serializing)]
-    Failed(String),
-    #[kind(fact)]
-    #[scope(owner_machine)]
-    #[retention(durable)]
-    #[serde(skip_serializing)]
-    Uncertain(String),
 }
 
 /// Both channels carry the same envelope. Only durable records have a sequence.
@@ -435,7 +414,9 @@ mod tests {
         );
         r.recipients = Recipients::Only(vec![]);
         assert!(r.for_publication(remote).is_none());
-        r.event = DialogEvent::Failed("private".into());
+        r.event = DialogEvent::AuthProfile(AuthProfileEvent::Deleted {
+            profile_id: "private".into(),
+        });
         r.recipients = Recipients::InScope;
         assert_eq!(r.event.scope(), [Scope::OwnerMachine]);
         assert!(r.for_publication(remote).is_none());

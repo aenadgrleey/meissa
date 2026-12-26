@@ -23,9 +23,7 @@ pub enum AuthProfile {
         #[serde(default)]
         anthropic_profile_name: Option<String>,
     },
-    #[serde(alias = "WebSocket")]
     OpenAi {
-        #[serde(alias = "profile")]
         account: Option<String>,
     },
     OpenAiApiKey {
@@ -35,19 +33,13 @@ pub enum AuthProfile {
     Fixture(u16),
 }
 impl AuthProfile {
-    pub(crate) fn decode(config: &str) -> Result<Self> {
-        if config == r#""OpenAi""# {
-            return Ok(Self::OpenAi { account: None });
-        }
-        Ok(serde_json::from_str(config)?)
-    }
     pub(crate) fn load(db: &rusqlite::Connection, id: &str) -> Result<Self> {
         let config: String = db
             .query_row("SELECT config FROM providers WHERE id=?", [id], |r| {
                 r.get(0)
             })
             .context("Unknown auth profile")?;
-        Self::decode(&config)
+        Ok(serde_json::from_str(&config)?)
     }
     fn instantiate(
         self,
@@ -316,12 +308,16 @@ impl AgentRegistry {
     pub fn configure_segment(&self, dialog: Uuid, setting: Setting) -> Result<()> {
         let mut db = self.0.db();
         let tx = db.transaction()?;
-        let (segment, busy): (String, bool) = tx.query_row(
-            "SELECT json_extract(state,'$.segment.id'),
-             json_extract(state,'$.flight') IS NOT NULL OR (has_work AND NOT json_extract(state,'$.blocked'))
-             FROM dialog_states WHERE dialog=?",
-             [dialog.to_string()], |row| Ok((row.get(0)?, row.get(1)?))
-        ).context("Unknown dialog")?;
+        let (segment, busy): (String, bool) = tx
+            .query_row(
+                "SELECT segment, attempt IS NOT NULL OR (NOT blocked AND (
+                EXISTS(SELECT 1 FROM messages WHERE dialog=d.id AND status IN ('waiting','working'))
+                OR EXISTS(SELECT 1 FROM cancels WHERE dialog=d.id)))
+             FROM dialogs d WHERE id=?",
+                [dialog.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .context("Unknown dialog")?;
         ensure!(
             !busy,
             "Wait for the current request to finish before changing segment settings"
@@ -366,8 +362,8 @@ impl AgentRegistry {
         let db = self.0.db();
         let mut query = db.prepare(
             "SELECT b.dialog,b.segment,b.agent,json_extract(p.state,'$.name'),b.model,b.instructions
-             FROM dialog_states d JOIN segment_bindings b
-             ON b.dialog=d.dialog AND b.segment=json_extract(d.state,'$.segment.id')
+             FROM dialogs d JOIN segment_bindings b
+             ON b.dialog=d.id AND b.segment=d.segment
              LEFT JOIN auth_profiles p ON p.id=b.profile_id")?;
         let mut rows = query.query([])?;
         let mut result = HashMap::new();

@@ -52,7 +52,7 @@ pub async fn run(root: &Path, path: &Path) -> Result<()> {
         );
         fs::remove_file(path)?;
     }
-    let mut machine = Machine::open(&root.join("machine.db"))?;
+    let mut machine = Machine::open(&root.join("meissa.db"))?;
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let listener = UnixListener::bind(path)?;

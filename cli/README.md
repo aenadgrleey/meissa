@@ -4,7 +4,7 @@ Build from the repository root with `cargo build --locked -p meissa`. Start `tar
 
 Use `meissa --local` to embed Machine in the terminal, or add `--oneshot` or `--keep-alive` after `--local`. This uses the [SDK](../machine/sdk/README.md) in process and takes the same database lock as the socket host. Only one owner can run at a time.
 
-The socket host opens `~/.meissa/machine.db` and listens on `~/.meissa/default.sock`. It does not import experimental databases automatically. Launch it in a trusted working directory. Opening an existing database can resume pending requests and launch configured executables. Dialogs, summaries, imported context and instructions are plaintext. Live sends and summarization consume provider usage.
+The socket host opens `~/.meissa/meissa.db` and listens on `~/.meissa/default.sock`. It does not import other databases. An earlier `machine.db` in the same directory is ignored. Launch it in a trusted working directory. Opening an existing database can resume pending requests and launch configured executables. Dialogs, summaries, imported context and instructions are plaintext. Live sends and summarization consume provider usage.
 
 ## Development builds
 
@@ -86,7 +86,7 @@ A local one-second tick checks provider deadlines in memory. The CLI sees a comm
 
 ## Failure handling
 
-The [store](../machine/orchestrator/src/store/projections.rs) saves provider pauses, dialog state and queue references with each journal write. The first launch after upgrading builds these projections from existing events. Later launches read pending work directly from SQLite. [Policy](../machine/orchestrator/src/policy.rs) distinguishes provider-wide failures from dialog-specific failures. Queued messages stay in order during a pause. Aliases share a profile, its connection pool and its pauses. Already active requests can finish. There is no implicit switch to another account.
+The [store](../machine/orchestrator/src/store/projections.rs) saves provider pauses, dialogs and messages with each journal write. Every launch reads pending work directly from these tables. [Policy](../machine/orchestrator/src/policy.rs) distinguishes provider-wide failures from dialog-specific failures. Queued messages stay in order during a pause. Aliases share a profile, its connection pool and its pauses. Already active requests can finish. There is no implicit switch to another account.
 
 - A missing login or a usage limit stops new sends. A pending answer can finish. A reset triggers a check. A stopped dialog requires `/retry` even after the profile becomes available. Use `/resume NAME` to clear an indefinite refusal once you know the account is ready.
 - Transient throttling with an explicit positive retry delay retains its timer. An unavailable provider or throttling without a delay needs manual resumption.

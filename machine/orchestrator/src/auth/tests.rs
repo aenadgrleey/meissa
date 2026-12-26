@@ -126,7 +126,7 @@ async fn manual_checks_without_dialogs_coalesce_and_rebuild_without_secrets() ->
             !json.contains("never-persist-this") && !json.contains("private service diagnostic")
         );
     }
-    store.db().execute_batch("DROP TABLE auth_profiles")?;
+    store.db().pragma_update(None, "user_version", 0)?;
     drop((profiles, store));
     let store = MachineStore::open(&path)?;
     assert_eq!(store.projections().auth_profile("personal")?, Some(later));
@@ -261,7 +261,7 @@ async fn reset_during_a_reply_does_not_release_the_following_message() -> Result
             .into(),
         )?;
     }
-    assert!(store.projections().dialog(dialog)?.flight.is_some());
+    assert!(store.projections().dialog(dialog)?.attempt.is_some());
     store.commit(
         dialog,
         crate::store::Entry::from(Event::Answer {
@@ -271,8 +271,8 @@ async fn reset_during_a_reply_does_not_release_the_following_message() -> Result
     )?;
     drain(&store, Arc::new(Fake::default())).await?;
     let state = store.projections().dialog(dialog)?;
-    assert!(state.last_answer_id.is_some() && state.blocked);
-    assert_eq!(state.pending().count(), 1);
+    assert!(state.answer.is_some() && state.blocked);
+    assert_eq!(state.queue.len(), 1);
     assert!(server.requests().is_empty());
     Ok(())
 }

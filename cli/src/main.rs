@@ -81,7 +81,7 @@ async fn main() -> Result<()> {
     let root = data_root()?;
     if local {
         let _lock = host::lock(&root)?;
-        let mut machine = Machine::open(&root.join("machine.db"))?;
+        let mut machine = Machine::open(&root.join("meissa.db"))?;
         let client = machine.client().await?;
         let result = tokio::select! {
             result = run(client,mode) => result,

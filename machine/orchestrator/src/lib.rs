@@ -8,6 +8,7 @@ pub use dialog_events::{
 };
 mod clock;
 mod decide;
+mod dialog;
 mod driver;
 mod exec;
 mod executor;
@@ -15,7 +16,6 @@ mod terminal;
 pub use exec::{Approval, ExecRegistration};
 mod orchestrator;
 mod policy;
-mod projection;
 mod registry;
 mod scheduling;
 mod schema;

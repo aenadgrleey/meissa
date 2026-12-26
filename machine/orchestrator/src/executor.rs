@@ -2,8 +2,8 @@
 use crate::{
     DialogId, EventId, FailureReason, RejectionReason,
     decide::DialogEffect,
+    dialog::Dialog,
     driver::Work,
-    projection::Projection,
     registry::{AgentRegistry, ProviderRegistry},
     store::{Entry, Event, MachineStore},
 };
@@ -48,18 +48,18 @@ impl DialogExecutor {
         Ok(())
     }
 
+    /// Drop tasks whose results are already in the tables.
+    pub fn release(&mut self, through: i64) {
+        self.active.retain(|_, task| {
+            !task.lock().is_ok_and(
+                |state| matches!(*state, Task::Finished { last_seq } if last_seq <= through),
+            )
+        });
+    }
+
     /// A stale snapshot must still see a busy dialog, even if the worker has exited.
-    pub fn active_at(&mut self, id: DialogId, applied: i64) -> bool {
-        let Some(task) = self.active.get(&id) else {
-            return false;
-        };
-        let projected = task.lock().is_ok_and(
-            |state| matches!(*state, Task::Finished { last_seq } if last_seq <= applied),
-        );
-        if projected {
-            self.active.remove(&id);
-        }
-        !projected
+    pub fn is_active(&self, id: DialogId) -> bool {
+        self.active.contains_key(&id)
     }
 
     pub fn is_idle(&self) -> bool {
@@ -121,7 +121,7 @@ impl DialogExecutor {
         Ok(())
     }
 
-    pub fn execute(&mut self, id: DialogId, effect: DialogEffect, p: &Projection) -> Result<()> {
+    pub fn execute(&mut self, id: DialogId, effect: DialogEffect, d: &Dialog) -> Result<()> {
         let batch = match effect {
             DialogEffect::Stop => {
                 self.store.commit(id, Event::SendStopped.into())?;
@@ -137,27 +137,24 @@ impl DialogExecutor {
                     .commit(id, Entry::from(Event::Switched).caused_by(command))?;
                 return Ok(());
             }
-            DialogEffect::Reconcile => p.flight.as_ref().context("Missing attempt")?.batch.clone(),
+            DialogEffect::Reconcile => d.attempt_batch()?,
             DialogEffect::Summarize(command) => {
-                let batch = p.summary_batch()?;
+                let batch = d.summary_batch()?;
                 ensure!(batch.cause == command, "Unexpected switch command");
                 batch
             }
-            DialogEffect::Send(ids) => p.message_batch(&ids)?,
+            DialogEffect::Send(ids) => d.message_batch(&ids)?,
         };
-        let segment = p.segment.as_ref().context("Missing dialog")?;
-        let agent = self.agents.segment(id, segment.id)?;
+        let agent = self.agents.segment(id, d.segment)?;
         let state = self
             .store
             .projections()
             .auth_profile(&agent.auth_profile_id)?;
         if state.is_none()
-            || (p.flight.is_none() && state.as_ref().is_some_and(crate::store::profiles::stopped))
+            || (d.attempt.is_none() && state.as_ref().is_some_and(crate::store::profiles::stopped))
         {
-            let event = if p.flight.is_some() {
-                Event::DeliveryUncertain {
-                    segment: segment.id,
-                }
+            let event = if d.attempt.is_some() {
+                Event::DeliveryUncertain { segment: d.segment }
             } else {
                 Event::SendStopped
             };
@@ -165,7 +162,7 @@ impl DialogExecutor {
             return Ok(());
         }
         let provider = self.providers.instance(&agent.auth_profile_id)?;
-        let work = Work::prepare(self.store.clone(), id, agent, provider, p, batch)?;
+        let work = Work::prepare(self.store.clone(), id, agent, provider, d, batch)?;
         self.start(id, |cancel| work.run(cancel))
     }
 
@@ -296,8 +293,10 @@ mod tests {
             }
         ));
         assert_eq!(log[3].envelope.caused_by, Some(a));
-        assert!(executor.active_at(id, log[2].seq));
-        assert!(!executor.active_at(id, log[3].seq));
+        executor.release(log[2].seq);
+        assert!(executor.is_active(id));
+        executor.release(log[3].seq);
+        assert!(!executor.is_active(id));
         Ok(())
     }
 
@@ -310,7 +309,8 @@ mod tests {
         let seq = store.append(id, Event::Cancel)?;
         let command = store.journal().since(seq - 1)?[0].envelope.id;
         executor.drain().await?;
-        assert!(executor.active_at(id, seq));
+        executor.release(seq);
+        assert!(executor.is_active(id));
         executor.cancel(id, command)?;
         let log = store.journal().since(seq)?;
         assert_eq!(log.len(), 2);

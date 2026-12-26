@@ -26,16 +26,16 @@ while let Some(input) = self.next_input(&shutdown, &mut ticks).await? {
 
 | Input | Source | What the projection reads |
 | --- | --- | --- |
-| `JournalChanged { last_seq }` | Local journal subscription | A page of projected dialog states and current provider pauses. The committed revision may already exceed `last_seq`. |
+| `JournalChanged` | Local journal subscription | Every dialog with open work and the current provider pauses. |
 | `Tick(timestamp)` | Machine clock | Current time and provider deadlines in memory |
 
-`State` is a snapshot for one pass. On a journal change it borrows pending command references for affected dialogs and combines them with task ownership, startup and provider availability. On a tick the changed dialog list is empty. Both paths supply the nearest deadline and the clock reading to `decide`.
+`State` describes one pass. On a journal change it lists every dialog with a waiting message, an unfinished request or an open cancellation, combined with task ownership and startup. On a tick the list is empty. Both paths supply the nearest deadline and the clock reading to `decide`.
 
 The [executor](../machine/orchestrator/src/executor.rs) owns tasks and their cancellation tokens. Each worker writes its own result to the journal. Joining workers reports storage errors and panics to the loop. Workers share the dispatch lock so a replacement loop cannot start while a previous worker can still write.
 
 ## Reading and acknowledging work
 
-Two positions have different lifetimes. SQLite stores the last projected journal sequence in `projection_progress`. Each write advances it in the same transaction as the events, their private data and the derived rows. Only a successful commit wakes subscribers. The orchestrator keeps its last completed scan position in memory. Dropping a wake leaves the work discoverable.
+Each write changes the journal, its private data and the derived tables in one transaction. Only a successful commit wakes subscribers. The orchestrator keeps the last journal position it has read in memory. Every pass reads all open work again, so a dropped wake loses nothing.
 
 Queue membership is a separate fact. Only applying a committed outcome can consume a pending message. There is no dequeue effect. For example, suppose A was selected, B arrived during setup and the driver then recorded the start.
 
@@ -46,26 +46,28 @@ Queue membership is a separate fact. Only applying a committed outcome can consu
 | `AnswerStarted([A])` | A, B | A |
 | `Answer` for that start | B | None |
 
-Before the start is durable the driver cannot send. After the start, a crash requires reconciliation. A failed outcome commit leaves the journal unchanged. Committing an answer moves only the selected input references out of the queue and into the active segment history. A restart sees the same selection or its committed outcome.
+Before the start is durable the driver cannot send. After the start, a crash requires reconciliation. A failed outcome commit leaves the journal unchanged. Committing an answer marks only the selected messages as done and links them to that answer. A restart sees the same selection or its committed outcome.
 
-[`Projection::pending`](../machine/orchestrator/src/projection.rs) supplies message IDs and switch targets in journal order. `decide_dialog` selects a batch without copying text or exposing local sequence numbers.
+[`Dialog`](../machine/orchestrator/src/dialog.rs) holds what `decide_dialog` needs for one dialog. It has message IDs in journal order but no text.
 
-| DialogState field | Source |
+| Input | Source |
 | --- | --- |
-| `pending_cancels` | Ordered IDs of cancellation commands awaiting feedback. |
+| `cancels` | Cancellation commands awaiting feedback, in order. |
 | `accepted_cancel` | A cancellation accepted by Machine and awaiting a terminal result. |
-| `active` | A task is running or the scheduling snapshot predates its final transaction. |
-| `blocked` | The projection records a failure or uncertain outcome that requires attention. |
-| `unfinished` | The projection still holds an answer or summary start awaiting a result. |
-| `startup` | This is the initial scan of pending work. |
-| `has_answer` | The active segment has a last answer UUID. A switch clears it. |
-| `provider_paused` | The segment uses a profile with a shared pause. |
+| `blocked` | A failure or uncertain outcome requires attention. |
+| `attempt` | An answer or summary start awaiting a result. |
+| `answer` | The last answer in the active segment. A switch clears it. |
+| `queue` | Waiting commands and those taken by the attempt. |
+| `profile_paused` | The segment uses a profile with a shared pause. |
+| `stop_pending`, `profile_stopped` | The profile closed while something was unsent, or is closed now. |
+| `active` | A task is running, or the tables were read before its final transaction. |
+| `startup` | This is the first pass after Machine opens. |
 
-The Machine reads each page and its queue references under the exclusive connection lock. It releases that lock before inspecting live tasks. The executor loads message text and completed turns for the selected segment on demand.
+Machine reads open work under the exclusive connection lock and releases it before inspecting live tasks. The executor loads message text and completed turns for the selected segment on demand.
 
 ## How effects feed back into the loop
 
-`decide` checks for an expired provider pause and selects actions for each changed dialog. Within a dialog, `decide_cancellation` runs before `decide_dispatch`. It preserves all requests in order, for example `[Cancel(A), Cancel(B)]`. The executor checks the live task when handling each request. The decision function selects at most one batch, switch or recovery action using the first matching rule below. Different dialogs can progress concurrently.
+`decide` checks for an expired provider pause and selects actions for each dialog with open work. Within a dialog, cancellations come before `decide_dispatch` and keep their order, for example `[Cancel(A), Cancel(B)]`. The executor checks the live task when handling each request. The decision function selects at most one batch, switch or recovery action using the first matching rule below. Different dialogs can progress concurrently.
 
 | Condition | Additional effects |
 | --- | --- |
@@ -89,11 +91,11 @@ Startup permits one reconciliation of a previously blocked attempt without clear
 - **Summarize.** The current agent summarizes through the last answer UUID. `SummaryFinished` consumes the switch and activates the reserved segment. Only the summary passes to the next agent.
 - **Reconcile.** Load the original start and private checkpoint. Check provider history for that attempt. Never call `send` on this path.
 
-Reserve the dialog before starting a task. As in the [driver](../machine/orchestrator/src/driver.rs), commit the start and checkpoint together before sending. A confirmed answer consumes only the recorded selection. If A and B were selected and C arrived before `AnswerStarted([A, B])`, C remains queued. The worker records the final sequence of its result transaction under the task lock. A snapshot behind that sequence still sees the dialog as busy. The first scan that sees the result releases the task even when the queue has become empty. If the commit fails, stop dispatch and recover from durable state.
+Reserve the dialog before starting a task. As in the [driver](../machine/orchestrator/src/driver.rs), commit the start and checkpoint together before sending. A confirmed answer consumes only the recorded selection. If A and B were selected and C arrived before `AnswerStarted([A, B])`, C remains queued. The worker records the final sequence of its result transaction under the task lock. A snapshot behind that sequence still sees the dialog as busy. The first pass that sees the result releases the task, even when the dialog has no more open work. If the commit fails, stop dispatch and recover from durable state.
 
 ## Cancellation and completion
 
-The projection tracks `Cancel` independently of messages and switches. Acknowledgments match the command UUID. Legacy commands with unknown timestamps have no causal feedback and are ignored during replay. An idle request gets `NoActiveGeneration` before any queued work starts. A second request against a cancelling task gets `AlreadyCancelling`.
+The projection tracks `Cancel` independently of messages and switches. Acknowledgments match the command UUID. An idle request gets `NoActiveGeneration` before any queued work starts. A second request against a cancelling task gets `AlreadyCancelling`.
 
 The executor serializes cancellation and completion with one lock per task. The lock covers the journal write and the change of task state. Provider I/O runs outside it.
 
@@ -112,16 +114,16 @@ The projection converts the tick timestamp from milliseconds to the seconds used
 
 ## SQLite storage and recovery
 
-[`MachineStore::insert`](../machine/orchestrator/src/store.rs) passes the transaction to [EventStore](../machine/orchestrator/src/store/events.rs), then passes the returned record to [ProjectionStore](../machine/orchestrator/src/store/projections.rs). Normal writes and rebuilds use the same [dialog reducer](../machine/orchestrator/src/projection.rs). The [snapshot query](../machine/orchestrator/src/store/snapshot.rs) returns a cursor for the next page. Each scheduler owns its cursor.
+[`MachineStore::insert`](../machine/orchestrator/src/store.rs) passes the transaction to [EventStore](../machine/orchestrator/src/store/events.rs), then passes the returned record to the [reducer](../machine/orchestrator/src/store/reducer.rs). The reducer turns each event into one or two queries. An event that does not match the tables fails there, and the whole transaction rolls back. [ProjectionStore](../machine/orchestrator/src/store/projections.rs) defines the tables and reads them.
 
-- `dialog_states` stores the active segment, selected attempt, cancellation state, blocking flag and journal references. It indexes work at startup and changes after each scan.
-- `pending_commands` stores ordered message and switch references. `dialog_history` groups completed inputs with their answer. A switch clears those history references. The journal retains the original content.
+- `dialogs` has a row per dialog with its active segment, current attempt, last answer and blocking flags.
+- `messages` has a row per message, answer and agent switch with its text and status. The status is `waiting`, `working`, `done` or `cancelled`. A closed message points to its answer. The queue and the segment history are queries over this table.
+- `cancels` holds cancellation requests without a result.
 - `provider_pauses` keeps the strongest current pause per profile. `pause_sources` retains source references so the CLI can apply recipient checks before combining failures. A public resume clears the corresponding references.
 
-Opening a current database reads the projection version and sequence. Missing or incompatible projections rebuild from the journal in transactions of up to 256 records. Opening an interrupted build resumes after the last committed page. Dispatch starts only after the projections catch up.
+The derived tables have a version. When it changes, Machine rebuilds them from the journal in one transaction before dispatch starts. A failed rebuild leaves the old tables in place. A database from before this layout is refused and left unchanged.
 
-On startup the scheduler scans dialogs with outstanding work in creation order. Subsequent scans use the last update sequence and dialog ID. Each scan fixes an upper bound and reads up to 128 dialogs at a time. The ID breaks ties when a provider resume wakes several dialogs at the same revision. A write during a scan triggers another pass, even if the notification arrives before the scheduler waits.
-
+Each pass lists dialogs with open work in creation order through an index that skips closed messages. A write during a pass triggers another one, even if the notification arrives before the scheduler waits.
 
 ## Auth checks
 

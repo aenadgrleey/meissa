@@ -48,49 +48,10 @@ impl ProjectionStore {
 }
 
 impl MachineStore {
-    pub(super) fn import_profiles(&self) -> Result<()> {
-        let mut db = self.db();
-        let tx = db.transaction()?;
-        if tx.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? != 0 {
-            return Ok(());
-        }
-        let rows = tx
-            .prepare("SELECT id,config FROM providers ORDER BY rowid")?
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut last = None;
-        for (name, config) in rows {
-            let profile = AuthProfile::decode(&config)?;
-            let fact = register(&tx, &name, &profile, true)?;
-            if fact.profile_id() != name {
-                tx.execute(
-                    "UPDATE agents SET provider=? WHERE provider=?",
-                    params![fact.profile_id(), name],
-                )?;
-            }
-            last = Some(
-                self.insert(&tx, Uuid::nil(), Event::AuthProfile(fact).into())?
-                    .0,
-            );
-        }
-        if !states(&tx)?.is_empty() {
-            tx.execute("INSERT OR IGNORE INTO segment_bindings(dialog,segment,agent,profile_id,instructions,model)
-                SELECT e.dialog,coalesce(json_extract(e.payload,'$.Created.id'),json_extract(e.payload,'$.Switch.id')),
-                a.id,a.provider,a.instructions,a.model FROM events e JOIN agents a
-                ON a.id=coalesce(json_extract(e.payload,'$.Created.agent'),json_extract(e.payload,'$.Switch.agent'))",[])?;
-        }
-        tx.pragma_update(None, "user_version", 1)?;
-        if let Some(seq) = last {
-            self.publish(tx, seq)
-        } else {
-            Ok(tx.commit()?)
-        }
-    }
-
     pub(crate) fn add_profile(&self, name: &str, config: AuthProfile) -> Result<()> {
         let mut db = self.db();
         let tx = db.transaction()?;
-        let fact = register(&tx, name, &config, false)?;
+        let fact = register(&tx, name, &config)?;
         let (seq, _) = self.insert(&tx, Uuid::nil(), Event::AuthProfile(fact).into())?;
         self.publish(tx, seq)
     }
@@ -113,7 +74,7 @@ impl MachineStore {
     }
 }
 
-fn register(tx: &Transaction<'_>, name: &str, config: &AuthProfile, legacy: bool) -> Result<Fact> {
+fn register(tx: &Transaction<'_>, name: &str, config: &AuthProfile) -> Result<Fact> {
     for state in states(tx)? {
         if AuthProfile::load(tx, &state.profile_id)? == *config {
             return Ok(Fact::AliasAdded {
@@ -123,19 +84,17 @@ fn register(tx: &Transaction<'_>, name: &str, config: &AuthProfile, legacy: bool
         }
     }
     let mut profile_id = name.to_string();
-    if !legacy {
-        // Never reattach an old agent to a newly registered profile of the same name.
-        if tx
-            .prepare_cached("SELECT 1 FROM providers WHERE id=?")?
-            .exists([name])?
-        {
-            profile_id = Uuid::new_v4().to_string();
-        }
-        tx.execute(
-            "INSERT INTO providers VALUES(?,?)",
-            params![profile_id, serde_json::to_string(config)?],
-        )?;
+    // Never reattach an old agent to a newly registered profile of the same name.
+    if tx
+        .prepare_cached("SELECT 1 FROM providers WHERE id=?")?
+        .exists([name])?
+    {
+        profile_id = Uuid::new_v4().to_string();
     }
+    tx.execute(
+        "INSERT INTO providers VALUES(?,?)",
+        params![profile_id, serde_json::to_string(config)?],
+    )?;
     Ok(Fact::Created {
         profile_id,
         name: name.into(),
@@ -191,7 +150,7 @@ pub(super) fn apply(tx: &Transaction<'_>, record: &Record) -> Result<()> {
             ..Default::default()
         },
         None if matches!(event, Event::AuthProfile(_)) => anyhow::bail!("Unknown auth profile"),
-        None => return Ok(()), // Pre-migration journal or a late result after deletion.
+        None => return Ok(()), // A late result after deletion.
     };
     let mut invalidate = true;
     match event {
@@ -211,17 +170,6 @@ pub(super) fn apply(tx: &Transaction<'_>, record: &Record) -> Result<()> {
                     s.name = name.clone();
                 }
                 invalidate = matches!(fact, Fact::Created { .. });
-                // An upgraded database may already have a pause under a legacy alias.
-                if let Some(json) = tx
-                    .query_row(
-                        "SELECT error FROM provider_pauses WHERE provider=?",
-                        [name],
-                        |r| r.get::<_, String>(0),
-                    )
-                    .optional()?
-                {
-                    rejected(&mut s, &serde_json::from_str(&json)?);
-                }
             }
             Fact::CodexHomeSet { .. } => {
                 s.limits

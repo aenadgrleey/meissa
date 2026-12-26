@@ -1,7 +1,7 @@
 //! Stage and reconcile one batch through the shared provider contract.
 use crate::{
+    dialog::{Batch, Dialog},
     policy,
-    projection::{Batch, Projection},
     registry::Agent,
     store::{Entry, Event, MachineStore},
 };
@@ -17,7 +17,6 @@ use uuid::Uuid;
 
 #[derive(Serialize, Deserialize)]
 struct Attempt {
-    #[serde(default)]
     revision: i64,
     native: String,
     first: Uuid,
@@ -32,36 +31,36 @@ impl Work {
         id: Uuid,
         agent: Agent,
         provider: Arc<dyn Provider>,
-        p: &Projection,
+        d: &Dialog,
         batch: Batch,
     ) -> Result<Work> {
-        let summary = p
+        let summary = d
             .summary
             .map(|id| store.journal().summary(id))
             .transpose()?;
         Ok(Work {
-            cause: p.flight.as_ref().map_or(batch.cause, |f| f.id),
-            history: store.projections().history(id, p)?,
+            cause: d.attempt.map_or(batch.cause, |a| a.id),
+            history: store.projections().history(id, d)?,
             messages: if batch.summary_for.is_some() {
                 vec![dialog_segment::Message::new(
                     "Summarize this dialog for the next agent. Include decisions, user intent and open questions. Omit secrets.",
                 )]
             } else {
-                store.journal().messages(id, &batch.inputs)?
+                store.projections().messages(id, &batch.inputs)?
             },
             store,
             id,
-            segment: p.segment.as_ref().context("Missing segment")?.id,
+            segment: d.segment,
             provider,
             batch,
-            last_start: p.last_start,
-            last_answer: p.last_answer,
+            last_start: d.last_start,
+            last_answer: d.answer.map(|a| a.seq),
             model: agent.model,
             revision: agent.revision,
             instructions: agent.instructions,
             summary,
             provider_id: agent.auth_profile_id,
-            recovery: p.flight.as_ref().map(|f| f.start),
+            recovery: d.attempt.map(|a| a.seq),
         })
     }
 }
@@ -81,7 +80,7 @@ pub struct Work {
     history: Vec<(Vec<String>, String)>,
     messages: Vec<dialog_segment::Message>,
     last_start: Option<i64>,
-    last_answer: i64,
+    last_answer: Option<i64>,
     recovery: Option<i64>,
 }
 impl Work {
@@ -146,8 +145,9 @@ impl Work {
             .transpose()?
             .filter(|a| a.revision == self.revision);
         let cursor = if completed.is_some() {
+            let answer = self.last_answer.context("Missing answer")?;
             let saved: Completed =
-                serde_json::from_str(&self.store.journal().checkpoint(self.id, self.last_answer)?)?;
+                serde_json::from_str(&self.store.journal().checkpoint(self.id, answer)?)?;
             Some(Cursor::from_saved(saved.cursor))
         } else {
             None

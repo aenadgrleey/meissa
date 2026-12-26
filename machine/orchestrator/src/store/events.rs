@@ -1,9 +1,8 @@
 //! The durable journal and private data tied to its records.
 //! Only MachineStore can insert a record, inside its open transaction.
-use crate::{DialogId, Event, Record, clock::now_ms};
+use crate::{Event, Record, clock::now_ms};
 use anyhow::{Context, Result, ensure};
 use dialog_events::{Envelope, EventId, Kind, MachineId, Recipients, Retention};
-use dialog_segment::Message;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::sync::{Arc, Mutex, MutexGuard};
 use uuid::Uuid;
@@ -54,53 +53,33 @@ impl EventStore {
         self.db.lock().expect("database lock poisoned")
     }
 
-    pub(super) fn last_seq(&self) -> Result<i64> {
-        Ok(self
-            .db()
-            .query_row("SELECT coalesce(max(seq),0) FROM events", [], |r| r.get(0))?)
+    pub(super) fn last_seq(db: &Connection) -> Result<i64> {
+        Ok(db.query_row("SELECT coalesce(max(seq),0) FROM events", [], |r| r.get(0))?)
     }
 
     pub(super) fn machine_id(&self) -> MachineId {
         self.machine_id
     }
 
-    pub(super) fn answer_active(
-        tx: &Transaction<'_>,
-        dialog: Uuid,
-        start: EventId,
-    ) -> Result<bool> {
-        let active: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM events AS s
-             WHERE s.dialog=?1 AND s.event_id=?2 AND json_type(s.payload,'$.AnswerStarted')='object'
-             AND NOT EXISTS (SELECT 1 FROM events AS e WHERE e.dialog=s.dialog AND e.seq>s.seq
-                AND (json_type(e.payload,'$.Answer') IS NOT NULL OR e.payload=json_quote('Cancelled')
-                 OR json_type(e.payload,'$.ProviderFailed') IS NOT NULL
-                 OR json_type(e.payload,'$.DeliveryUncertain') IS NOT NULL)))",
-            params![dialog.to_string(), start.to_string()],
-            |row| row.get(0),
-        )?;
-        Ok(active)
-    }
-
     pub(super) fn seed(
         tx: &Transaction<'_>,
-        dialog: Uuid,
+        segment: Uuid,
         turns: &[(String, String)],
     ) -> Result<()> {
         if !turns.is_empty() {
             tx.execute(
                 "INSERT INTO initial_context VALUES (?,?)",
-                params![dialog.to_string(), serde_json::to_string(turns)?],
+                params![segment.to_string(), serde_json::to_string(turns)?],
             )?;
         }
         Ok(())
     }
 
-    pub(super) fn initial_context(&self, dialog: Uuid) -> Result<Vec<(String, String)>> {
+    pub(super) fn initial_context(&self, segment: Uuid) -> Result<Vec<(String, String)>> {
         let json: Option<String> = self
             .db()
-            .prepare_cached("SELECT turns FROM initial_context WHERE dialog=?")?
-            .query_row([dialog.to_string()], |r| r.get(0))
+            .prepare_cached("SELECT turns FROM initial_context WHERE segment=?")?
+            .query_row([segment.to_string()], |r| r.get(0))
             .optional()?;
         Ok(match json {
             Some(text) => serde_json::from_str(&text)?,
@@ -199,22 +178,6 @@ impl EventStore {
         })
     }
 
-    pub(crate) fn messages(&self, id: DialogId, inputs: &[i64]) -> Result<Vec<Message>> {
-        let db = self.db();
-        let dialog = id.to_string();
-        let mut q = db.prepare_cached("SELECT payload FROM events WHERE dialog=? AND seq=?")?;
-        inputs
-            .iter()
-            .map(|seq| {
-                let data: String = q.query_row(params![dialog, seq], |r| r.get(0))?;
-                let Event::Message(id, text) = serde_json::from_str(&data)? else {
-                    anyhow::bail!("Expected a queued message")
-                };
-                Ok(Message { id, text })
-            })
-            .collect()
-    }
-
     pub(crate) fn summary(&self, id: EventId) -> Result<String> {
         Ok(self.db().query_row(
             "SELECT text FROM dialog_summaries WHERE event_id=?",
@@ -224,11 +187,9 @@ impl EventStore {
     }
 
     pub(crate) fn checkpoint(&self, dialog: Uuid, seq: i64) -> Result<String> {
-        // Older databases embedded driver fields in the event itself. Never rewrite the log.
         Ok(self.db().query_row(
-            "SELECT coalesce(c.payload, json_extract(e.payload,'$.Dispatched'),
-                json_extract(e.payload,'$.Answer')) FROM events e
-             LEFT JOIN driver_checkpoints c ON c.seq=e.seq WHERE e.dialog=? AND e.seq=?",
+            "SELECT c.payload FROM driver_checkpoints c JOIN events e ON e.seq=c.seq
+             WHERE e.dialog=? AND e.seq=?",
             params![dialog.to_string(), seq],
             |row| row.get(0),
         )?)

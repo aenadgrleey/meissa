@@ -261,9 +261,6 @@ impl<W: Write> PlainTerminal<W> {
                 Event::CommandRejected { reason } => writeln!(self.out, "Rejected {reason:?}")?,
                 Event::CommandFailed { reason } => writeln!(self.out, "Failed {reason:?}")?,
                 Event::DeliveryUncertain { .. } => writeln!(self.out, "Delivery uncertain")?,
-                Event::Failed(e) | Event::Uncertain(e) => {
-                    writeln!(self.out, "Error: {}", safe(&e))?
-                }
                 Event::ProviderFailed {
                     provider, error, ..
                 } => writeln!(self.out, "Provider {provider}: {error:?}")?,
@@ -304,9 +301,6 @@ impl<W: Write> PlainTerminal<W> {
                         self.out,
                         "[{short}] Delivery uncertain. /retry checks history only"
                     )?,
-                    Event::Failed(e) | Event::Uncertain(e) => {
-                        writeln!(self.out, "[{short}] {}", safe(&e))?
-                    }
                     Event::ProviderFailed {
                         provider,
                         error,

@@ -90,8 +90,6 @@ impl State {
                         answer.text.push_str(text);
                     }
                     Event::Cancelled
-                    | Event::Failed(_)
-                    | Event::Uncertain(_)
                     | Event::DeliveryUncertain { .. }
                     | Event::SendStopped
                     | Event::ProviderFailed { .. } => {
@@ -138,8 +136,6 @@ pub fn history(events: impl IntoIterator<Item = Event>) -> Vec<Event> {
             | Event::CommandRejected { .. }
             | Event::CommandFailed { .. }
             | Event::DeliveryUncertain { .. }
-            | Event::Failed(_)
-            | Event::Uncertain(_)
             | Event::SendStopped
             | Event::ProviderFailed { .. }
             | Event::Cancelled => items.push(event),
