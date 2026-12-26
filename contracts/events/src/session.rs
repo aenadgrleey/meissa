@@ -1,5 +1,8 @@
 //! Owner-only commands. A handler can produce its own durable domain events.
-use crate::{DialogId, Event};
+use crate::{
+    DialogId, Event,
+    rows::{Held, Key, Known},
+};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use uuid::Uuid;
@@ -183,5 +186,23 @@ session_events! {
         /// Cancel the answer only if the specified generation is still active.
         #[interaction]
         CancelAnswer { dialog: DialogId, start: Uuid },
+    }
+    Rows => Submitted {
+        /// Receive finished rows on this connection instead of events, starting with the list of dialogs.
+        /// Each reply comes after the rows that were ready when it was sent.
+        #[interaction]
+        #[method(sync)]
+        #[access(Rows)]
+        SyncRows { known: Option<Known> },
+        /// Receive one dialog. Machine sends what changed in the loaded parts and the newest rows.
+        #[interaction]
+        #[method(follow)]
+        #[access(Rows)]
+        FollowDialog { dialog: DialogId, held: Option<Held> },
+        /// Load older rows of a followed dialog, next to the lower end of a loaded part.
+        #[interaction]
+        #[method(older)]
+        #[access(Rows)]
+        LoadOlder { dialog: DialogId, below: Key, limit: u32 },
     }
 }

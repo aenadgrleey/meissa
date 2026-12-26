@@ -1,0 +1,11 @@
+[package]
+name = "meissa-remote-store"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+dialog-events = { path = "../../contracts/events" }
+rusqlite = { version = "0.39", features = ["bundled"] }
+serde_json = "1"

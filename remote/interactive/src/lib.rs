@@ -1,13 +1,16 @@
 //! Optional interaction logic for desktop and terminal views.
-use anyhow::{Context, Result, ensure};
-use dialog_events::DialogId;
+use anyhow::{Context, Result, bail, ensure};
+use dialog_events::{DialogId, rows::Key};
 pub use meissa_core::Setting;
-pub use meissa_core::{Directory, Interaction, ProfileCommand, Registration, Reply};
+pub use meissa_core::{Directory, Interaction, ProfileCommand, Registration, Reply, rows};
 use meissa_core::{MeissaClient, Update};
+pub use meissa_remote_store::{Piece, Store};
 use std::future::Future;
 
 mod state;
-pub use state::{Change, State, history};
+pub use state::{Change, State, happened};
+
+const PAGE: u32 = 200;
 
 #[derive(Debug)]
 pub enum Intent {
@@ -30,6 +33,7 @@ pub enum Intent {
 pub enum Effect {
     Machine(Interaction),
     Select(DialogId),
+    History(DialogId),
 }
 
 pub trait View {
@@ -46,11 +50,11 @@ pub struct InteractiveApp<V> {
 }
 
 impl<V: View> InteractiveApp<V> {
-    pub fn new(client: MeissaClient, view: V) -> Self {
+    pub fn new(client: MeissaClient, store: Store, view: V) -> Self {
         Self {
             client,
             view,
-            state: State::default(),
+            state: State::new(store),
         }
     }
 
@@ -63,53 +67,97 @@ impl<V: View> InteractiveApp<V> {
             .resolve(intent)
             .await
             .unwrap_or_else(|err| Change::Error(err.to_string()));
-        self.state.apply(&mut self.view, change)
+        if let Change::Selected(id) | Change::Reply(Reply::Selected(id)) = &change {
+            self.state.selected = Some(*id);
+        }
+        match change {
+            Change::Reply(Reply::Submitted) => Ok(()),
+            change => self.view.render(&self.state, change),
+        }
     }
 
     async fn resolve(&mut self, intent: Intent) -> Result<Change> {
-        // Another window can share a new ID before its publication reaches us.
-        if let Intent::SelectDialog(id) = &intent
-            && !self.state.dialogs.contains(id)
-        {
-            let snapshot = self.client.directory().get().await?;
-            self.state.reduce(Change::Directory(snapshot));
+        match self.state.decide(intent)? {
+            Effect::Select(id) => {
+                self.follow(id).await?;
+                Ok(Change::Selected(id))
+            }
+            Effect::History(id) => self.history(id).await,
+            Effect::Machine(request) => {
+                let reply = self.client.dispatch(request).await?;
+                if let Reply::Selected(id) = &reply {
+                    self.follow(*id).await?;
+                }
+                Ok(Change::Reply(reply))
+            }
         }
-        Ok(match self.state.decide(intent)? {
-            Effect::Select(id) => Change::Selected(id),
-            Effect::Machine(request) => Change::Reply(self.client.dispatch(request).await?),
-        })
+    }
+
+    async fn follow(&mut self, dialog: DialogId) -> Result<()> {
+        let held = self.state.store.held(dialog)?;
+        self.client.rows().follow(dialog, held).await
+    }
+
+    /// Fill every hole first. Replies come after the rows, so once a request is
+    /// answered, everything Machine had by then is already in the queue.
+    async fn history(&mut self, dialog: DialogId) -> Result<Change> {
+        self.follow(dialog).await?;
+        self.catch_up()?;
+        while let Some(below) = self.hole(dialog)? {
+            self.client.rows().older(dialog, below, PAGE).await?;
+            self.catch_up()?;
+            ensure!(
+                self.hole(dialog)? != Some(below),
+                "Machine did not send older messages"
+            );
+        }
+        Ok(Change::History(self.state.store.pieces(dialog)?))
+    }
+
+    fn hole(&self, dialog: DialogId) -> Result<Option<Key>> {
+        let held = self.state.store.held(dialog)?.unwrap_or_default();
+        let ends = held.stretches.iter().map(|s| s.lo);
+        Ok(ends.into_iter().find(|lo| *lo > Key::START))
+    }
+
+    fn catch_up(&mut self) -> Result<()> {
+        while let Some(update) = self.client.buffered() {
+            self.show(update)?;
+        }
+        Ok(())
+    }
+
+    fn show(&mut self, update: Update) -> Result<()> {
+        let changes = match update {
+            Update::Rows(batch) => self.state.apply(batch)?,
+            Update::Draft(draft) => self.state.extend(draft)?.into_iter().collect(),
+            Update::Directory(list) => vec![Change::Directory(list)],
+            Update::Event(_) | Update::Approval(_) => bail!("Unexpected update"),
+        };
+        for change in changes {
+            self.view.render(&self.state, change)?;
+        }
+        Ok(())
     }
 
     pub async fn run(&mut self) -> Result<()> {
-        let initial = self.client.directory().subscribe_with_snapshot().await?;
-        self.state.reduce(Change::Directory(initial));
+        let known = self.state.store.known()?;
+        self.client.rows().sync(known).await?;
+        self.client.directory().subscribe_with_snapshot().await?;
+        self.catch_up()?;
         loop {
             tokio::select! {
                 input = self.view.next_intent() => match input? {
                     Some(intent) => self.dispatch(intent).await?,
                     None => return Ok(()),
                 },
-                update = self.client.next_update() => {
-                    let change = match update? {
-                        Update::Event(event) => Change::Event(event),
-                        Update::Directory(list) => Change::Directory(list),
-                        Update::Approval(_) => anyhow::bail!("Unexpected approval request"),
-                    };
-                    self.state.apply(&mut self.view, change)?;
-                }
+                update = self.client.next_update() => self.show(update?)?,
             }
         }
     }
 }
 
 impl State {
-    fn apply(&mut self, view: &mut impl View, change: Change) -> Result<()> {
-        if let Some(change) = self.reduce(change) {
-            view.render(self, change)?;
-        }
-        Ok(())
-    }
-
     pub fn decide(&self, intent: Intent) -> Result<Effect> {
         let selected = || self.selected.context("Select a dialog first");
         Ok(Effect::Machine(match intent {
@@ -121,11 +169,8 @@ impl State {
             }
             Intent::List => Interaction::List,
             Intent::NewDialog(agent) => Interaction::NewDialog(agent),
-            Intent::SelectDialog(id) => {
-                ensure!(self.dialogs.contains(&id), "Unknown dialog");
-                return Ok(Effect::Select(id));
-            }
-            Intent::History => Interaction::History(selected()?),
+            Intent::SelectDialog(id) => return Ok(Effect::Select(id)),
+            Intent::History => return Ok(Effect::History(selected()?)),
             Intent::Send(text) => Interaction::Send(selected()?, text),
             Intent::SwitchAgent(agent) => Interaction::SwitchAgent(selected()?, agent),
             Intent::Cancel => Interaction::Cancel(selected()?),
@@ -136,71 +181,4 @@ impl State {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use dialog_events::Segment;
-    use meissa_core::{Frame, local_pair};
-    use uuid::Uuid;
-
-    struct TestView;
-    impl View for TestView {
-        fn render(&mut self, _: &State, change: Change) -> Result<()> {
-            match change {
-                Change::Selected(_) => Ok(()),
-                Change::Error(err) => anyhow::bail!(err),
-                _ => anyhow::bail!("Unexpected change"),
-            }
-        }
-
-        async fn next_intent(&mut self) -> Result<Option<Intent>> {
-            Ok(None)
-        }
-    }
-
-    #[tokio::test]
-    async fn missing_id_refreshes_the_index_but_known_ids_work_offline() -> Result<()> {
-        let (client, mut peer) = local_pair();
-        peer.write(Frame::Ready { has_agents: true }).await?;
-        let mut app = InteractiveApp::new(client.await?, TestView);
-        let first = Uuid::new_v4();
-        let second = Uuid::new_v4();
-        let snapshot = || Directory {
-            providers: vec![],
-            agents: vec![],
-            agent_settings: Default::default(),
-            segment_settings: Default::default(),
-            dialogs: [first, second]
-                .into_iter()
-                .map(|id| {
-                    (
-                        id,
-                        Segment {
-                            id: Uuid::new_v4(),
-                            agent: "writer".into(),
-                        },
-                    )
-                })
-                .collect(),
-        };
-        for id in [first, Uuid::new_v4()] {
-            let respond = async {
-                assert!(matches!(peer.read().await?, Some(Interaction::List)));
-                peer.write(Frame::Result(Ok(Reply::Directory(snapshot()))))
-                    .await
-            };
-            let (selection, response) =
-                tokio::join!(app.dispatch(Intent::SelectDialog(id)), respond);
-            response?;
-            if id == first {
-                selection?;
-            } else {
-                assert_eq!(selection.unwrap_err().to_string(), "Unknown dialog");
-            }
-            assert_eq!(app.state().selected, Some(first));
-        }
-        drop(peer);
-        app.dispatch(Intent::SelectDialog(second)).await?;
-        assert_eq!(app.state().selected, Some(second));
-        Ok(())
-    }
-}
+mod tests;

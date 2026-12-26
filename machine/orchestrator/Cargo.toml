@@ -21,7 +21,9 @@ uuid = { version = "1", features = ["v4", "serde"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
+fastrand = "2"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+meissa-remote-store = { path = "../../remote/store" }
 provider-tests = { path = "../provider-tests" }
 segment-openai = { path = "../openai", features = ["local-test-server"] }
 tempfile = "3"

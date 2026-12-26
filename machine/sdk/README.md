@@ -70,7 +70,7 @@ Durable dialog commands go through the store's validation, journal and schedulin
 
 Ephemeral session commands run in `Session::handle_session`. Add a match arm for each new one. The command itself has no replay record. It may produce durable effects. For example, refreshing a profile schedules a check and the resulting quota observation is persisted. An exec-enabled send records the message and keeps the approval channel local.
 
-The `#[wire(...)]` mappings preserve older grouped socket encodings. New methods in an existing service need no entry in a separate operation catalog. `Control` is the default JSON access mode. `Streaming` requires a persistent client and `ExecApproval` stays on the dedicated one-shot approval flow. Terminal shortcuts are optional.
+The `#[wire(...)]` mappings preserve older grouped socket encodings. New methods in an existing service need no entry in a separate operation catalog. `Control` is the default JSON access mode. `Streaming` requires a persistent client, `Rows` is not available in JSON Lines, and `ExecApproval` stays on the dedicated one-shot approval flow. Terminal shortcuts are optional.
 
 ## Read and observe state
 
@@ -97,6 +97,10 @@ async fn example(machine: &mut Machine) -> anyhow::Result<()> {
 The observer enables directory updates before reading the initial snapshot. Each subscription returns the latest value on its first read, then waits for a distinct value. Intermediate states can coalesce. Dropping the observer and its subscriptions closes the session. Machine still sends the whole directory. Filtering happens on the client. The dialogs view lists active segments. Use `dialogs().history(id)` and the command client's `next_update()` for conversation content.
 
 Use one outstanding request per connection. For callers managing their own event loop, `directory().subscribe()` enables raw directory updates alongside publications and approvals. The client queues interleaved frames until the reply arrives. Use a fresh connection for `observe()` because it consumes the session and discards dialog events.
+
+## Receive rows
+
+`rows().sync(known)` switches a connection from events to [finished rows](../../contracts/events/src/rows.rs) and sends the list of dialogs. `rows().follow(dialog, held)` adds one dialog, and `rows().older(dialog, below, limit)` loads more of it. Changes arrive from `next_update()` as `Update::Rows`, and the text of an unfinished answer as `Update::Draft`. Apply each batch in one transaction. A reply comes after the rows that were ready when it was sent. The [Remote store](../../remote/store/src/lib.rs) implements the receiving side.
 
 ## Cancellation
 
@@ -126,4 +130,4 @@ with socket.socket(socket.AF_UNIX) as peer:
                 break
 ```
 
-Each line on the socket contains a single request or frame. Socket frames have a 16 MiB limit. The first frame is `Ready`. A `Result` can be preceded by `Event`, `Approval` or subscribed `Directory` frames. The [CLI JSON Lines adapter](../../docs/cli.md#control-requests) adds correlation IDs and formats responses for subprocess callers.
+Each line on the socket contains a single request or frame. Socket frames have a 16 MiB limit. The first frame is `Ready`. A `Result` can be preceded by `Event`, `Approval`, `Rows`, `Draft` or subscribed `Directory` frames. The [CLI JSON Lines adapter](../../docs/cli.md#control-requests) adds correlation IDs and formats responses for subprocess callers.

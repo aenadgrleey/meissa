@@ -1,6 +1,9 @@
 use crate::{Directory, ExecPrompt, Interaction, Reply};
 use anyhow::{Context, Result, bail, ensure};
-use dialog_events::{DialogEvent, Envelope, Publication};
+use dialog_events::{
+    DialogEvent, Envelope, Publication,
+    rows::{Batch, Draft},
+};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{collections::VecDeque, io::ErrorKind, path::Path};
@@ -24,12 +27,29 @@ pub enum Frame<T = DialogEvent> {
     Event(Publication<T>),
     Approval(ExecPrompt),
     Directory(Directory),
+    Rows(Batch),
+    Draft(Draft),
 }
 
 pub enum Update {
     Event(Envelope),
     Approval(ExecPrompt),
     Directory(Directory),
+    Rows(Batch),
+    Draft(Draft),
+}
+
+impl Frame {
+    fn update(self) -> Result<Update> {
+        Ok(match self {
+            Self::Event(event) => Update::Event(event.into()),
+            Self::Approval(prompt) => Update::Approval(prompt),
+            Self::Directory(list) => Update::Directory(list),
+            Self::Rows(batch) => Update::Rows(batch),
+            Self::Draft(draft) => Update::Draft(draft),
+            Self::Ready { .. } | Self::Result(_) => bail!("Unexpected Meissa reply"),
+        })
+    }
 }
 
 // LinesCodec keeps partial input across cancelled select branches.
@@ -171,14 +191,11 @@ impl MeissaClient {
         transport.send(op).await?;
         loop {
             match transport.receive().await? {
-                Frame::Event(event) => self.pending.push_back(Update::Event(event.into())),
-                Frame::Approval(prompt) => self.pending.push_back(Update::Approval(prompt)),
-                Frame::Directory(list) => self.pending.push_back(Update::Directory(list)),
                 Frame::Result(reply) => {
                     self.transport = Some(transport);
                     return reply.map_err(anyhow::Error::msg);
                 }
-                Frame::Ready { .. } => bail!("Unexpected Meissa greeting"),
+                frame => self.pending.push_back(frame.update()?),
             }
         }
     }
@@ -189,19 +206,19 @@ impl MeissaClient {
         if let Some(event) = self.pending.pop_front() {
             return Ok(event);
         }
-        match transport.receive().await? {
-            Frame::Event(event) => Ok(Update::Event(event.into())),
-            Frame::Approval(prompt) => Ok(Update::Approval(prompt)),
-            Frame::Directory(list) => Ok(Update::Directory(list)),
-            _ => bail!("Unexpected Meissa reply"),
-        }
+        transport.receive().await?.update()
+    }
+
+    /// An update that came before the last reply, without waiting for a new one.
+    pub fn buffered(&mut self) -> Option<Update> {
+        self.pending.pop_front()
     }
 
     pub async fn next_event(&mut self) -> Result<Envelope> {
         match self.next_update().await? {
             Update::Event(event) => Ok(event),
             Update::Approval(_) => bail!("Unexpected approval request"),
-            Update::Directory(_) => bail!("Use next_update for directory subscriptions"),
+            _ => bail!("Use next_update for subscriptions"),
         }
     }
 }

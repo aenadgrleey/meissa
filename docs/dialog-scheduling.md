@@ -117,7 +117,8 @@ The projection converts the tick timestamp from milliseconds to the seconds used
 [`MachineStore::insert`](../machine/orchestrator/src/store.rs) passes the transaction to [EventStore](../machine/orchestrator/src/store/events.rs), then passes the returned record to the [reducer](../machine/orchestrator/src/store/reducer.rs). The reducer turns each event into one or two queries. An event that does not match the tables fails there, and the whole transaction rolls back. [ProjectionStore](../machine/orchestrator/src/store/projections.rs) defines the tables and reads them.
 
 - `dialogs` has a row per dialog with its active segment, current attempt, last answer and blocking flags.
-- `messages` has a row per message, answer and agent switch with its text and status. The status is `waiting`, `working`, `done` or `cancelled`. A closed message points to its answer. The queue and the segment history are queries over this table.
+- `messages` has a row per message, answer, agent switch and notice with its text and status. The status is `waiting`, `working`, `done` or `cancelled`. A closed message points to its answer. The queue and the segment history are queries over this table.
+- Both tables keep the `version` of each row, the journal sequence of the event that last changed it. The [row reader](../machine/orchestrator/src/store/rows.rs) uses it to send a Remote only what is new. `place` orders a dialog as a conversation. A message takes its place when an agent starts on it, and waiting commands stay at the end.
 - `cancels` holds cancellation requests without a result.
 - `provider_pauses` keeps the strongest current pause per profile. `pause_sources` retains source references so the CLI can apply recipient checks before combining failures. A public resume clears the corresponding references.
 

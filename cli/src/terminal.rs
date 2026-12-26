@@ -1,8 +1,11 @@
 //! Temporary line-oriented view. Only this adapter knows about slash commands and stdout.
 use anyhow::{Context, Result, bail};
-use meissa_interactive::{Change, Directory, Intent, Registration, Reply, State, View};
-use meissa_interactive::{ProfileCommand, Setting};
-use meissa_sdk::machine::{Event, ProviderError, pauses_provider};
+use meissa_interactive::{
+    Change, Directory, Intent, Piece, ProfileCommand, Registration, Reply, Setting, State, View,
+    happened,
+    rows::{Body, Key, MessageRow, Notice, Status},
+};
+use meissa_sdk::machine::{ProviderError, pauses_provider};
 use std::{
     io::{self, BufRead, Write},
     path::PathBuf,
@@ -250,91 +253,93 @@ impl<W: Write> PlainTerminal<W> {
         Ok(())
     }
 
-    fn history(&mut self, items: Vec<Event>) -> io::Result<()> {
-        for event in items {
-            match event {
-                Event::Created(s) | Event::Switch(s) => {
-                    writeln!(self.out, "Agent {} (segment {})", s.agent, s.id)?
+    fn history(&mut self, pieces: Vec<Piece>) -> io::Result<()> {
+        let mut end = Key::START;
+        for piece in pieces {
+            if end < piece.stretch.lo {
+                writeln!(self.out, "... older messages are not loaded ...")?;
+            }
+            end = piece.stretch.hi;
+            for row in piece.rows.into_iter().filter(happened) {
+                match row.body {
+                    Body::Agent(s) => writeln!(self.out, "Agent {} (segment {})", s.agent, s.id)?,
+                    Body::Message(t) => writeln!(self.out, "You: {}", safe(&t))?,
+                    Body::Answer(t) => writeln!(self.out, "Answer: {}", safe(&t))?,
+                    Body::Notice(notice) => match notice {
+                        Notice::CancelRejected(reason) => {
+                            writeln!(self.out, "Rejected {reason:?}")?
+                        }
+                        Notice::CancelFailed(reason) => writeln!(self.out, "Failed {reason:?}")?,
+                        Notice::DeliveryUncertain => writeln!(self.out, "Delivery uncertain")?,
+                        Notice::SendStopped => writeln!(self.out, "Sending stopped")?,
+                        Notice::ProviderFailed {
+                            provider, error, ..
+                        } => writeln!(self.out, "Provider {provider}: {error:?}")?,
+                        Notice::Cancelled => writeln!(self.out, "Cancelled")?,
+                    },
                 }
-                Event::Message(_, t) => writeln!(self.out, "You: {}", safe(&t))?,
-                Event::Answer { text } => writeln!(self.out, "Answer: {}", safe(&text))?,
-                Event::CommandRejected { reason } => writeln!(self.out, "Rejected {reason:?}")?,
-                Event::CommandFailed { reason } => writeln!(self.out, "Failed {reason:?}")?,
-                Event::DeliveryUncertain { .. } => writeln!(self.out, "Delivery uncertain")?,
-                Event::ProviderFailed {
-                    provider, error, ..
-                } => writeln!(self.out, "Provider {provider}: {error:?}")?,
-                Event::Cancelled => writeln!(self.out, "Cancelled")?,
-                _ => {}
             }
         }
         Ok(())
     }
 
-    fn event(&mut self, id: Uuid, event: Event) -> io::Result<()> {
-        let short = &id.to_string()[..8];
-        match event {
-            Event::AnswerStarted { .. } => {}
-            Event::AnswerDelta { text } => {
-                if self.printing != Some(id) {
-                    self.newline()?;
-                    write!(self.out, "[{short}] ")?;
-                    self.printing = Some(id);
-                }
-                write!(self.out, "{}", safe(&text))?;
-                self.out.flush()?;
-            }
-            event => {
-                self.newline()?;
-                match event {
-                    Event::SummaryStarted { .. } => writeln!(self.out, "[{short}] Summarizing")?,
-                    Event::SummaryFinished { .. } | Event::Switched => {
-                        writeln!(self.out, "[{short}] Switched")?
-                    }
-                    Event::CommandRejected { reason } => {
-                        writeln!(self.out, "[{short}] Rejected {reason:?}")?
-                    }
-                    Event::CommandFailed { reason } => {
-                        writeln!(self.out, "[{short}] Failed {reason:?}")?
-                    }
-                    Event::DeliveryUncertain { .. } => writeln!(
-                        self.out,
-                        "[{short}] Delivery uncertain. /retry checks history only"
-                    )?,
-                    Event::ProviderFailed {
-                        provider,
-                        error,
-                        retry_at,
-                    } => {
-                        let action = if matches!(
-                            error,
-                            ProviderError::UsageLimitReached { .. }
-                                | ProviderError::AuthenticationRequired
-                        ) {
-                            "Sending stopped. Check /list and use /retry when ready".into()
-                        } else if pauses_provider(&error) {
-                            format!("Provider paused. /resume {provider} resumes all its queues")
-                        } else if matches!(error, ProviderError::DeliveryUnknown) {
-                            "Delivery uncertain. /retry checks history only".into()
-                        } else {
-                            "Dialog paused. /retry retries pending messages".into()
-                        };
-                        writeln!(self.out, "[{short}] {provider}: {error:?}. {action}")?;
-                        if let Some(at) = retry_at {
-                            writeln!(self.out, "Automatic resume at Unix time {at}")?;
-                        }
-                    }
-                    Event::SendStopped => writeln!(
-                        self.out,
-                        "[{short}] Sending stopped. Check /list and use /retry"
-                    )?,
-                    Event::ResumeProvider(name) => writeln!(self.out, "Provider {name} resumed")?,
-                    Event::Cancelled => writeln!(self.out, "[{short}] Cancelled")?,
-                    _ => {}
-                }
-            }
+    fn draft(&mut self, id: Uuid, text: &str) -> io::Result<()> {
+        if self.printing != Some(id) {
+            self.newline()?;
+            write!(self.out, "[{}] ", &id.to_string()[..8])?;
+            self.printing = Some(id);
         }
-        Ok(())
+        write!(self.out, "{}", safe(text))?;
+        self.out.flush()
+    }
+
+    fn row(&mut self, id: Uuid, row: MessageRow) -> io::Result<()> {
+        let short = &id.to_string()[..8];
+        self.newline()?;
+        let notice = match row.body {
+            Body::Agent(_) if row.status == Status::Working => {
+                return writeln!(self.out, "[{short}] Summarizing");
+            }
+            Body::Agent(_) => return writeln!(self.out, "[{short}] Switched"),
+            Body::Notice(notice) => notice,
+            Body::Message(_) | Body::Answer(_) => return Ok(()),
+        };
+        match notice {
+            Notice::CancelRejected(reason) => writeln!(self.out, "[{short}] Rejected {reason:?}"),
+            Notice::CancelFailed(reason) => writeln!(self.out, "[{short}] Failed {reason:?}"),
+            Notice::DeliveryUncertain => writeln!(
+                self.out,
+                "[{short}] Delivery uncertain. /retry checks history only"
+            ),
+            Notice::ProviderFailed {
+                provider,
+                error,
+                retry_at,
+            } => {
+                let action = if matches!(
+                    error,
+                    ProviderError::UsageLimitReached { .. } | ProviderError::AuthenticationRequired
+                ) {
+                    "Sending stopped. Check /list and use /retry when ready".into()
+                } else if pauses_provider(&error) {
+                    format!("Provider paused. /resume {provider} resumes all its queues")
+                } else if matches!(error, ProviderError::DeliveryUnknown) {
+                    "Delivery uncertain. /retry checks history only".into()
+                } else {
+                    "Dialog paused. /retry retries pending messages".into()
+                };
+                writeln!(self.out, "[{short}] {provider}: {error:?}. {action}")?;
+                if let Some(at) = retry_at {
+                    writeln!(self.out, "Automatic resume at Unix time {at}")?;
+                }
+                Ok(())
+            }
+            Notice::SendStopped => writeln!(
+                self.out,
+                "[{short}] Sending stopped. Check /list and use /retry"
+            ),
+            Notice::Cancelled => writeln!(self.out, "[{short}] Cancelled"),
+        }
     }
 }
 
@@ -343,8 +348,11 @@ impl<W: Write> View for PlainTerminal<W> {
         if let Change::Directory(list) = change {
             return Ok(self.directory(list, true)?);
         }
-        if let Change::Event(e) = change {
-            return Ok(self.event(e.dialog, e.event)?);
+        if let Change::Draft { dialog, text } = change {
+            return Ok(self.draft(dialog, &text)?);
+        }
+        if let Change::Row { dialog, row } = change {
+            return Ok(self.row(dialog, row)?);
         }
         if let Change::Answer {
             dialog,
@@ -370,13 +378,16 @@ impl<W: Write> View for PlainTerminal<W> {
                 Reply::ProviderAdded(name) => writeln!(self.out, "Provider {name} added")?,
                 Reply::AgentAdded(name) => writeln!(self.out, "Agent {name} added")?,
                 Reply::Directory(list) => self.directory(list, false)?,
-                Reply::History(items) => self.history(items)?,
                 Reply::Queued(id) => writeln!(self.out, "Queued {id}")?,
                 Reply::SwitchQueued => writeln!(self.out, "Switch queued")?,
-                Reply::Submitted => {}
+                Reply::Submitted | Reply::History(_) => {}
             },
+            Change::History(pieces) => self.history(pieces)?,
             Change::Error(err) => eprintln!("{}", safe(&err)),
-            Change::Event(_) | Change::Answer { .. } | Change::Directory(_) => {}
+            Change::Row { .. }
+            | Change::Draft { .. }
+            | Change::Answer { .. }
+            | Change::Directory(_) => {}
         }
         Ok(())
     }
@@ -410,11 +421,12 @@ mod tests {
     fn notices_never_interrupt_a_streamed_line() -> Result<()> {
         let mut view = PlainTerminal::new(mpsc::channel(1).1, Vec::new());
         let id = Uuid::from_u128(5);
-        let state = State::default();
-        view.event(
-            id,
-            Event::AnswerDelta {
-                text: "пр".into()
+        let state = State::new(meissa_interactive::Store::memory()?);
+        view.render(
+            &state,
+            Change::Draft {
+                dialog: id,
+                text: "пр".into(),
             },
         )?;
         view.render(&state, Change::Reply(Reply::Queued(id)))?;

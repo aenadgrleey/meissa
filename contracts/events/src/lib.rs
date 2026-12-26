@@ -52,6 +52,7 @@
 //! ```
 extern crate self as dialog_events;
 mod auth;
+pub mod rows;
 mod session;
 pub use auth::*;
 pub use event_derive::Event;

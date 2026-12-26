@@ -10,7 +10,7 @@ use dialog_segment::Message;
 use rusqlite::{Connection, Row, Transaction, params};
 
 // Bump when these tables or the reducer change. They are rebuilt from the journal.
-const VERSION: i64 = 1;
+pub(super) const VERSION: i64 = 2;
 const TABLES: [&str; 7] = [
     "messages",
     "cancels",
@@ -23,6 +23,8 @@ const TABLES: [&str; 7] = [
 const SCHEMA: &str = "
     CREATE TABLE dialogs (
         id TEXT PRIMARY KEY, created INTEGER NOT NULL REFERENCES events(seq),
+        -- The last event that changed this row. A Remote asks for newer ones.
+        version INTEGER NOT NULL,
         segment TEXT NOT NULL,
         -- The request without a confirmed result.
         attempt INTEGER REFERENCES events(seq), attempt_id TEXT,
@@ -33,17 +35,23 @@ const SCHEMA: &str = "
         summary TEXT,
         blocked INTEGER NOT NULL DEFAULT 0,
         stop_pending INTEGER NOT NULL DEFAULT 0);
+    CREATE INDEX dialog_versions ON dialogs(version);
     CREATE TABLE messages (
         seq INTEGER PRIMARY KEY REFERENCES events(seq), dialog TEXT NOT NULL REFERENCES dialogs(id),
+        version INTEGER NOT NULL,
+        -- Its position in the dialog, see rows::Key.
+        place INTEGER NOT NULL,
         id TEXT NOT NULL,
-        kind TEXT NOT NULL CHECK(kind IN ('message','answer','switch')),
+        kind TEXT NOT NULL CHECK(kind IN ('message','answer','switch','notice')),
         status TEXT NOT NULL CHECK(status IN ('waiting','working','done','cancelled')),
         text TEXT,
         -- The answer that closed a message. An answer points to itself.
         answer INTEGER REFERENCES events(seq),
         -- The segment that answered, or the segment to switch to.
-        segment TEXT);
-    CREATE INDEX dialog_messages ON messages(dialog,seq);
+        segment TEXT,
+        notice TEXT);
+    CREATE INDEX message_places ON messages(dialog,place,seq);
+    CREATE INDEX message_versions ON messages(dialog,version);
     CREATE INDEX message_status ON messages(dialog,status,seq);
     CREATE INDEX open_messages ON messages(dialog,seq) WHERE status IN ('waiting','working');
     -- Cancel requests without a result.

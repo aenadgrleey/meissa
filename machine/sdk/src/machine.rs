@@ -7,7 +7,7 @@ pub use meissa_core::{
     Access, AgentSettings, Directory, ExecPrompt, Interaction, MachineInput,
     MeissaClient as Client, Observer, ProfileCommand, Projection, ProviderInfo, Registration,
     Reply, Request, SessionEvent, Setting, Subscription, Turn, Update, api, describe,
-    describe_group,
+    describe_group, rows,
 };
 use meissa_core::{Connection, ServerConnection};
 use std::path::Path;

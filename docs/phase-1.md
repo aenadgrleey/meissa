@@ -23,6 +23,10 @@ See the [first local Machine milestone](machine.md) for the C4 design and accept
 
 All by Nash, written into architecture.
 
+2026-12-26:
+
+- Iroh for the direct connection. Not tried yet.
+
 2026-12-25:
 
 - No data server. Machine and Remote connect directly. This replaces `POST /append`, `owner_id` from a token, presence records and "only the log syncs", all decided on 2026-12-20.
@@ -43,7 +47,7 @@ All by Nash, written into architecture.
 ## Proposals, not decided
 
 - **Pairing.** The phone scans a QR code shown by Machine, and the two remember each other's keys. No account. Details in [priorities](priorities.md#pairing).
-- **Iroh** for the direct connection, with our own relay. Not tried yet.
+- **Our own relay** for Iroh.
 - **Interrupted runs.** If the phone loses the connection, the run continues on Machine and the phone catches up later.
 - **Approval waits inside `code`.** The `code` MCP server checks the code, asks the phone for approval and only then answers the tool call. The agent just sees a slow tool call. Open: MCP tool timeouts in each agent (Codex has a per-server `tool_timeout_sec`; Claude Code reads `MCP_TOOL_TIMEOUT`), and what the agent should see if the user declines or never answers.
 - **`code` runtime.** JavaScript in embedded QuickJS, where the only globals are our SDK (`db`, `records`, `http`, `bash`, `agent`). The SDK is then the complete list of effects, which makes the dry run, the trace and the runtime monitor from research possible without an OS sandbox.
@@ -53,7 +57,7 @@ All by Nash, written into architecture.
 
 ## Order of work (proposal)
 
-1. The row and command protocol in Machine, first over the local socket.
+1. The row and command protocol in Machine, first over the local socket. Rows work in the terminal since 2026-12-26. The terminal saves nothing on disk (Nash). Saving rows and commands comes with the first Remote on another device.
 2. The same protocol to a phone over a direct connection, with pairing.
 3. Android: thread list, a thread, sending, the answer growing, offline, holes.
 4. `code` runtime with the SDK, access declaration, monitor, trace.

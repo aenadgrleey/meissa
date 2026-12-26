@@ -31,7 +31,7 @@ impl MeissaClient {
                     update = self.next_update() => match update {
                         Ok(Update::Directory(snapshot)) => { tx.send_replace(snapshot); }
                         Ok(Update::Event(_)) => {}
-                        Ok(Update::Approval(_)) | Err(_) => break,
+                        Ok(Update::Rows(_) | Update::Draft(_) | Update::Approval(_)) | Err(_) => break,
                     }
                 }
             }

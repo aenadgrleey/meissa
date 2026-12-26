@@ -20,7 +20,7 @@ C4Container
   Container(phone, "Phone Remote", "Kotlin, Compose, SQLite", "Node with a copy of the rows it subscribed to")
   Container(local, "Local Remote", "TUI or headless process", "One node per client instance")
   Container(host, "meissa --machine", "Rust, SQLite", "Shared Core and one Machine node")
-  Container_Ext(relay, "Relay", "Iroh, proposed", "Helps devices find each other, forwards encrypted traffic, stores nothing")
+  Container_Ext(relay, "Relay", "Iroh, planned", "Helps devices find each other, forwards encrypted traffic, stores nothing")
   System_Ext(llm, "LLM provider", "Model inference")
 
   Rel(user, phone, "Uses")
@@ -36,7 +36,7 @@ The [default socket](cli.md#local-startup) selects a local store. The dialog's s
 
 ## Shared Core and stateful clients
 
-This section describes the clients that run today over the local socket. [Shared Core](../core/README.md) delivers authorized events and tracks an independent position for each consumer. A stateful client builds and owns its projections. The [planned protocol](#rows-down-commands-up) sends rows of Machine's projections instead, so a phone needs no reducer of its own. Effects stay local to the client that selected them. Only the owner Machine can execute a dialog command.
+This section describes the clients that run today over the local socket. [Shared Core](../core/README.md) delivers authorized events and tracks an independent position for each consumer. A stateful client builds and owns its projections. A connection can ask for [rows](#rows-down-commands-up) instead, as the terminal does, so a phone needs no reducer of its own. Effects stay local to the client that selected them. Only the owner Machine can execute a dialog command.
 
 The [Machine implementation](dialog-scheduling.md) projects pending work and uses pure functions to select effects. A Remote can project a timeline, add local selection state, render it and decide whether to notify the user. A custom client can use a different architecture. The terminal and both programmatic modes share a socket client. Projection storage and execution stay with each client.
 
@@ -47,7 +47,7 @@ The [Machine implementation](dialog-scheduling.md) projects pending work and use
 - **Swift and SwiftUI** for iOS, later. Whether KMP keeps a role once shared logic lives in Rust is open.
 - **JSON Schema** is the source format for record types. Whether code is generated from it is open, see [priorities.md](priorities.md).
 - **SQLite** on Machine and on every Remote with a local store.
-- **[Iroh](https://docs.iroh.computer/concepts/relays)** for the direct connection. Proposed, not tried yet. It has a relay we can host ourselves.
+- **[Iroh](https://docs.iroh.computer/concepts/relays)** for the direct connection. Chosen by Nash on 2026-12-26, not tried yet. It has a relay we can host ourselves.
 
 ## Decided rules
 
@@ -63,7 +63,7 @@ The [Machine implementation](dialog-scheduling.md) projects pending work and use
 
 **Dialog events are append-only.** They form Machine's local journal and are not copied to other devices. The [event contract](../contracts/README.md) distinguishes durable records from live updates. A local sequence orders reads on one device. Each reader advances independently.
 
-**The committed answer is authoritative.** `AnswerDelta` is ephemeral. The executor commits the full `Answer` and any private checkpoint together. Local subscribers can show live text. How to show an in-flight answer on another device is open: sending the whole text on every change costs too much, see [sync](#rows-down-commands-up).
+**The committed answer is authoritative.** `AnswerDelta` is ephemeral. The executor commits the full `Answer` and any private checkpoint together. Local subscribers can show live text. A Remote that receives rows gets each new piece of the text once, see [sync](#rows-down-commands-up).
 
 **Machine decides who the caller is.** Identity comes from the authenticated connection and never from the contents of a command. Only the Machine that owns a dialog writes the records of its runs.
 
@@ -92,7 +92,7 @@ C4Component
     ComponentDb(mlog, "Journal", "SQLite, local", "Durable dialog events")
     ComponentDb(mviews, "Tables", "SQLite, local", "Dialogs, messages, mini-app data, counters")
     Component(agent, "Agent", "Rust", "Reads tables, commits answers")
-    Component(subs, "Subscriptions", "Rust, planned", "Sends each Remote what changed in its queries")
+    Component(subs, "Subscriptions", "Rust", "Sends each Remote what changed in its queries")
   }
   Container_Boundary(remote, "Remote (phone)") {
     ComponentDb(rrows, "Rows", "SQLite", "Results of its subscriptions, with their version")
@@ -111,7 +111,7 @@ The history has no second copy. If Machine's disk dies, everything the phones do
 
 ## Rows down, commands up
 
-Decided 2026-12-25 as the direction. The [query sync spike](../experiments/query-sync/README.md) runs it over a local Unix socket. Nothing of it is in Machine yet, and it has not run on a phone, over a network or with encryption.
+Decided 2026-12-25 as the direction. The [query sync spike](../experiments/query-sync/README.md) runs it over a local Unix socket. Machine and the terminal use the downward half since 2026-12-26: rows, versions, holes and growing answers. They have two fixed subscriptions, the list of dialogs and one dialog, and not the query language of the spike. Commands are not saved on the Remote yet. None of it has run on a phone, over a network or with encryption.
 
 - **A Remote subscribes to a query**, for example the last 50 messages of a dialog. Machine sends the rows, then only what changed. One batch moves every subscribed query to the same version in one transaction, so related data never comes from different moments.
 - **After a break** the Remote names the version it has and gets the difference. If it is too far behind, it gets a fresh result.
@@ -127,7 +127,6 @@ Open:
 
 - Changing a table while a phone holds commands written for the old one. Proposed: refuse them with a reason.
 - Totals that both sides compute, without counting a change twice.
-- A channel for an answer that is still growing. In the spike a 2 KB answer sent in 200 pieces cost 230 KB.
 - Access rules. In the spike any Remote can read any table.
 
 State that belongs to one window, such as a draft or an open panel, stays in that window. The [state sync spike](../experiments/state-sync/README.md) compares ways to show it to an agent.

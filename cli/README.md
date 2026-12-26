@@ -75,14 +75,16 @@ The [host](src/host.rs) starts one [MachineOrchestrator](../machine/orchestrator
 | --- | --- |
 | `/provider`, `/agent` | Register profiles or agents locally. |
 | `/new`, plain text, `/switch`, `/cancel`, `/retry`, `/resume` | Append a durable command. The orchestrator projects the new journal records and selects effects. |
-| Streaming text | The driver emits `AnswerDelta` on `live()`. The CLI checks its cause against the current answer start before printing. |
-| Final answer and feedback | The executor commits the outcome to SQLite. The CLI follows its own sequence and prints any missing answer suffix or feedback. |
+| Streaming text | Machine keeps the unfinished text in memory and sends each new piece once. A window that opens in the middle gets the text so far. |
+| Final answer and feedback | The executor commits the outcome to SQLite. Machine sends the changed rows, and the CLI prints any missing answer suffix or notice. |
 | `/list` | Read the SQLite projections and apply recipient filters. |
-| `/use` | Select locally in this window. Refresh the directory once if the ID is missing. |
-| `/history` | Read pages for the selected dialog and print its entire history. Show agent changes when switches take effect. |
+| `/use` | Select a dialog and follow it in this window. The window prints only dialogs it has opened. |
+| `/history` | Load the parts of the dialog that are missing here and print all of it. |
 | `/quit` or EOF | Disconnect this client. Ctrl+C in the terminal also disconnects. Use `/cancel` to stop a generation. |
 
-A local one-second tick checks provider deadlines in memory. The CLI sees a committed `ResumeProvider` when a pause expires. Ticks never enter the journal or the live text stream. See [dialog scheduling](../docs/dialog-scheduling.md) for cancellation races and restart behavior.
+A local one-second tick checks provider deadlines in memory. When a pause expires, the CLI prints the updated profile. Ticks never enter the journal or the live text stream. See [dialog scheduling](../docs/dialog-scheduling.md) for cancellation races and restart behavior.
+
+The terminal keeps the rows it has received in memory, and each window loads its own. Nothing is saved, because Machine has the original on the same computer.
 
 ## Failure handling
 

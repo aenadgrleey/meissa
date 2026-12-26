@@ -1,7 +1,11 @@
 //! Bind only commands exported by the domain event derives.
 use crate::{Directory, MeissaClient, ProfileCommand, Registration, SessionEvent, Setting, Turn};
 use anyhow::{Result, bail};
-use dialog_events::{DialogEvent, DialogId, Segment, dialog_interactions, session_interactions};
+use dialog_events::{
+    DialogEvent, DialogId, Segment, dialog_interactions,
+    rows::{Held, Key, Known},
+    session_interactions,
+};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use uuid::Uuid;
@@ -12,6 +16,7 @@ pub enum Access {
     Control,
     Streaming,
     ExecApproval,
+    Rows,
 }
 
 macro_rules! output {
@@ -224,6 +229,7 @@ services! {
     Segments segments;
     Dialogs dialogs;
     Catalog directory;
+    Rows rows;
 }
 
 // Each derive contributes its public variants and typed method metadata.

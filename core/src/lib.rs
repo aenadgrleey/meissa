@@ -1,5 +1,5 @@
 //! Local operations shared by terminal and programmatic clients.
-pub use dialog_events::{AgentSettings, SessionEvent, Setting, Turn};
+pub use dialog_events::{AgentSettings, SessionEvent, Setting, Turn, rows};
 use dialog_events::{DialogId, ProviderErrorKind, Segment};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};

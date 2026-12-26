@@ -488,7 +488,7 @@ impl Bench {
             .db()
             .prepare(
                 "SELECT kind||':'||coalesce(text,'')||':'||status FROM messages
-                 WHERE dialog=? ORDER BY seq",
+                 WHERE dialog=? AND kind IN ('message','answer') ORDER BY seq",
             )?
             .query_map([self.id.to_string()], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?)
@@ -1368,3 +1368,5 @@ async fn changing_an_idle_segment_uses_new_settings_and_only_committed_text() ->
     );
     Ok(())
 }
+
+mod rows;

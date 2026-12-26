@@ -3,7 +3,7 @@ mod host;
 mod terminal;
 
 use anyhow::{Context, Result, bail};
-use meissa_interactive::InteractiveApp;
+use meissa_interactive::{InteractiveApp, Store};
 use meissa_sdk::machine::{self, Client as MachineClient, Machine, Projection};
 use std::{io::IsTerminal, path::PathBuf};
 
@@ -84,7 +84,7 @@ async fn main() -> Result<()> {
         let mut machine = Machine::open(&root.join("meissa.db"))?;
         let client = machine.client().await?;
         let result = tokio::select! {
-            result = run(client,mode) => result,
+            result = run(client, mode) => result,
             done = machine.wait() => return done,
         };
         machine.shutdown().await?;
@@ -107,7 +107,8 @@ async fn run(client: MachineClient, mode: Mode) -> Result<()> {
         Mode::Headless { once } => headless::run(client, once).await,
         Mode::Terminal => {
             let view = terminal::PlainTerminal::open(client.has_agents);
-            let mut app = InteractiveApp::new(client, view);
+            // Machine is on the same computer, so nothing is saved here.
+            let mut app = InteractiveApp::new(client, Store::memory()?, view);
             tokio::select! {
                 result = app.run() => result,
                 signal = tokio::signal::ctrl_c() => Ok(signal?),

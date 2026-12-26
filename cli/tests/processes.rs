@@ -673,3 +673,65 @@ async fn named_sdk_calls_and_projection_streams_share_the_public_contract() -> R
     child.kill().await?;
     stop(host).await
 }
+
+#[tokio::test]
+async fn rows_and_drafts_reach_a_client_that_joins_in_the_middle() -> Result<()> {
+    use meissa_core::{MeissaClient, Update, rows::Body};
+    let server = ClaudeServer::start().await?;
+    let home = server.path();
+    let host = start(home).await?;
+    setup(&server).await?;
+    let socket = home.join(".meissa/default.sock");
+    let mut first = MeissaClient::connect(&socket).await?;
+    let dialog = first.dialogs().create("one").await?;
+    let denied = first.rows().follow(dialog, None).await.unwrap_err();
+    assert!(denied.to_string().contains("Turn rows on"), "{denied}");
+    first.rows().sync(None).await?;
+    first.rows().follow(dialog, None).await?;
+    first.dialogs().send(dialog, "survive").await?;
+    // The reply comes after the rows, so the message is already here.
+    let mut sent = false;
+    while let Some(update) = first.buffered() {
+        if let Update::Rows(batch) = update {
+            let mut rows = batch.feeds.into_iter().flat_map(|f| f.rows);
+            sent |= rows.any(|r| matches!(r.body, Body::Message(text) if text == "survive"));
+        }
+    }
+    assert!(sent);
+
+    /// Read until the draft reaches the given text, or until the answer.
+    async fn read(client: &mut MeissaClient, draft: &mut String, end: &str) -> Result<()> {
+        timeout(WAIT, async {
+            while draft != end {
+                match client.next_update().await? {
+                    Update::Draft(piece) => {
+                        ensure!(piece.at == draft.len(), "Text was repeated or lost");
+                        draft.push_str(&piece.text);
+                    }
+                    Update::Rows(batch) => {
+                        for row in batch.feeds.into_iter().flat_map(|f| f.rows) {
+                            if let Body::Answer(text) = row.body {
+                                ensure!(text.starts_with(&*draft));
+                                *draft = text;
+                            }
+                        }
+                    }
+                    _ => anyhow::bail!("Events are off for this client"),
+                }
+            }
+            Ok(())
+        })
+        .await?
+    }
+    let mut a = String::new();
+    read(&mut first, &mut a, "пр").await?;
+    let mut second = MeissaClient::connect(&socket).await?;
+    second.rows().sync(None).await?;
+    second.rows().follow(dialog, None).await?;
+    let mut b = String::new();
+    read(&mut second, &mut b, "пр").await?;
+    server.release();
+    read(&mut first, &mut a, "привет").await?;
+    read(&mut second, &mut b, "привет").await?;
+    stop(host).await
+}

@@ -30,7 +30,9 @@ pub use orchestrator::MachineOrchestrator;
 pub use policy::ProviderAvailability as Pauses;
 pub use policy::{ProviderAvailability, shared as pauses_provider};
 pub use registry::{Agent, AgentRegistry, AuthProfile, ProviderConfig, ProviderRegistry};
-pub use store::{Event, EventStore, MachineStore, ProjectionStore, Record, Segment};
+pub use store::{
+    Drafts, Event, EventStore, MachineStore, ProjectionStore, Record, RowReader, Segment,
+};
 
 #[cfg(test)]
 mod tests;

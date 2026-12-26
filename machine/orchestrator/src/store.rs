@@ -3,11 +3,13 @@ mod events;
 pub(crate) mod profiles;
 mod projections;
 mod reducer;
+mod rows;
 
 pub(crate) use events::Entry;
 pub use events::EventStore;
 pub use projections::ProjectionStore;
 pub(crate) use projections::Snapshot;
+pub use rows::RowReader;
 
 use crate::clock::now_ms;
 use anyhow::{Context, Result, bail, ensure};
@@ -15,6 +17,7 @@ pub use dialog_events::{DialogEvent as Event, Record, Segment};
 use dialog_events::{Envelope, EventId, Kind, MachineId, Recipients, Retention};
 use rusqlite::{Connection, Transaction};
 use std::{
+    collections::HashMap,
     fs::File,
     path::Path,
     sync::{Arc, MutexGuard},
@@ -32,7 +35,11 @@ pub struct MachineStore {
     directory: watch::Sender<()>,
     owner: Arc<tokio::sync::Mutex<()>>,
     live: broadcast::Sender<Envelope>,
+    drafts: watch::Sender<Drafts>,
 }
+
+/// Answers that are being written, by dialog: the attempt and the text so far.
+pub type Drafts = HashMap<Uuid, (EventId, String)>;
 
 impl MachineStore {
     pub fn open(path: &Path) -> Result<Self> {
@@ -62,6 +69,7 @@ impl MachineStore {
             exec: Default::default(),
             owner: Default::default(),
             live: broadcast::channel(512).0,
+            drafts: Default::default(),
         })
     }
 
@@ -108,6 +116,17 @@ impl MachineStore {
             event.retention() == Retention::Ephemeral,
             "Durable events require the journal"
         );
+        if let Event::AnswerDelta { text } = &event {
+            self.drafts.send_modify(|drafts| {
+                let draft = drafts
+                    .entry(dialog)
+                    .or_insert_with(|| (caused_by, String::new()));
+                if draft.0 != caused_by {
+                    *draft = (caused_by, String::new());
+                }
+                draft.1.push_str(text);
+            });
+        }
         let envelope = Envelope {
             id: Uuid::new_v4(),
             dialog,
@@ -120,6 +139,17 @@ impl MachineStore {
         // A missing subscriber is expected when every Remote is offline.
         let _ = self.live.send(envelope);
         Ok(())
+    }
+
+    /// A reader that falls behind sees the latest text, not every piece.
+    pub fn drafts(&self) -> watch::Receiver<Drafts> {
+        self.drafts.subscribe()
+    }
+
+    /// The result is in the tables, so the unfinished text has no use.
+    pub(crate) fn drop_draft(&self, dialog: Uuid) {
+        self.drafts
+            .send_if_modified(|drafts| drafts.remove(&dialog).is_some());
     }
 
     /// Reject a delayed headless cancellation once its specific answer has ended.

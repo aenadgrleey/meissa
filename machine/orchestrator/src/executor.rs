@@ -118,6 +118,7 @@ impl DialogExecutor {
         };
         let (last_seq, _) = store.commit_all(id, decide_completion(result, accepted))?;
         *state = Task::Finished { last_seq };
+        store.drop_draft(id);
         Ok(())
     }
 

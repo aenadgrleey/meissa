@@ -274,8 +274,10 @@ dependencies = [
  "anyhow",
  "dialog-events",
  "dialog-segment",
+ "fastrand",
  "futures-util",
  "meissa-openai-auth",
+ "meissa-remote-store",
  "provider-tests",
  "rusqlite",
  "rustix",
@@ -1000,6 +1002,7 @@ dependencies = [
  "anyhow",
  "dialog-events",
  "meissa-core",
+ "meissa-remote-store",
  "tokio",
  "uuid",
 ]
@@ -1022,6 +1025,16 @@ dependencies = [
  "sha2",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "meissa-remote-store"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dialog-events",
+ "rusqlite",
+ "serde_json",
 ]
 
 [[package]]

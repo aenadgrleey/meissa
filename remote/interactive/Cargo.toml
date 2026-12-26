@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 meissa-core = { path = "../../core" }
+meissa-remote-store = { path = "../store" }
 anyhow = "1"
 dialog-events = { path = "../../contracts/events" }
 tokio = { version = "1", features = ["macros", "rt"] }

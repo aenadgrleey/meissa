@@ -4,12 +4,13 @@ use dialog_orchestrator::{
     AgentRegistry, AuthAction, Envelope, Event, MachineStore, ProviderAvailability, ProviderConfig,
     ProviderRegistry, Retention, Segment,
 };
-use dialog_orchestrator::{Approval, ExecRegistration, Recipient};
-use meissa_core::ExecPrompt;
+use dialog_orchestrator::{Approval, Drafts, ExecRegistration, Recipient, RowReader};
 use meissa_core::{
     Directory, Frame, Interaction, MachineInput, ProviderInfo, Reply, ServerConnection,
     SessionEvent, Setting,
 };
+use meissa_core::{ExecPrompt, rows::Draft};
+use std::collections::HashMap;
 use tokio::sync::mpsc;
 use tokio::sync::{broadcast, watch};
 use uuid::Uuid;
@@ -27,6 +28,15 @@ pub struct Session {
     pending: Option<Approval>,
     prompts: mpsc::Sender<Approval>,
     requests: Option<mpsc::Receiver<Approval>>,
+    drafts: watch::Receiver<Drafts>,
+    rows: Option<Rows>,
+}
+
+/// A connection that receives rows gets no events.
+struct Rows {
+    reader: RowReader,
+    /// How much of each unfinished answer has been sent.
+    drafts: HashMap<Uuid, (Uuid, usize)>,
 }
 
 impl Session {
@@ -43,6 +53,8 @@ impl Session {
             providers: ProviderRegistry::open(store.clone()),
             changes,
             live: store.live(),
+            drafts: store.drafts(),
+            rows: None,
             seen,
             watching: false,
             recipient: Recipient::Remote(Uuid::new_v4()),
@@ -273,12 +285,76 @@ impl Session {
                 );
                 return Ok(Reply::Submitted);
             }
+            SyncRows { known } => {
+                ensure!(self.rows.is_none(), "Rows are already on");
+                self.rows = Some(Rows {
+                    reader: RowReader::new(known),
+                    drafts: HashMap::new(),
+                });
+                return Ok(Reply::Submitted);
+            }
+            FollowDialog { dialog, held } => {
+                ensure!(
+                    self.store.projections().has_dialog(dialog)?,
+                    "Unknown dialog"
+                );
+                self.reader()?.follow(dialog, held);
+                return Ok(Reply::Submitted);
+            }
+            LoadOlder {
+                dialog,
+                below,
+                limit,
+            } => {
+                self.reader()?.older(dialog, below, limit)?;
+                return Ok(Reply::Submitted);
+            }
             CancelAnswer { dialog: id, start } => {
                 self.store.cancel_answer(id, start)?;
                 return Ok(Reply::Submitted);
             }
         }
         Ok(Reply::Directory(self.directory()?))
+    }
+
+    fn reader(&mut self) -> Result<&mut RowReader> {
+        let rows = self.rows.as_mut().context("Turn rows on first")?;
+        Ok(&mut rows.reader)
+    }
+
+    /// Drafts are read before the rows and sent after them. So the start of
+    /// every draft is already in the batch, and a Remote can drop a draft whose
+    /// answer has ended meanwhile.
+    async fn send_rows(&mut self, socket: &mut ServerConnection) -> Result<()> {
+        let Some(rows) = &mut self.rows else {
+            return Ok(());
+        };
+        let mut drafts = Vec::new();
+        for (dialog, (attempt, text)) in &*self.drafts.borrow_and_update() {
+            if !rows.reader.follows(*dialog) {
+                continue;
+            }
+            let sent = rows.drafts.entry(*dialog).or_insert((*attempt, 0));
+            if sent.0 != *attempt {
+                *sent = (*attempt, 0);
+            }
+            if sent.1 < text.len() {
+                drafts.push(Draft {
+                    dialog: *dialog,
+                    attempt: *attempt,
+                    at: sent.1,
+                    text: text[sent.1..].to_owned(),
+                });
+                sent.1 = text.len();
+            }
+        }
+        if let Some(batch) = self.store.projections().changes(&mut rows.reader)? {
+            socket.write(Frame::Rows(batch)).await?;
+        }
+        for draft in drafts {
+            socket.write(Frame::Draft(draft)).await?;
+        }
+        Ok(())
     }
 
     pub async fn serve(mut self, mut socket: ServerConnection) -> Result<()> {
@@ -294,6 +370,7 @@ impl Session {
                 command = socket.read() => {
                     let Some(op) = command? else { return Ok(()) };
                     let result = self.dispatch(op).map_err(|e| e.to_string());
+                    self.send_rows(&mut socket).await?;
                     socket.write(Frame::<Event>::Result(result)).await?;
                 }
                 changed = directory.changed(), if self.watching => {
@@ -335,10 +412,13 @@ impl Session {
                         | Event::Switched
                         | Event::Created(_)
                 );
-                publish(socket, self.recipient, record.envelope).await?;
+                if self.rows.is_none() {
+                    publish(socket, self.recipient, record.envelope).await?;
+                }
                 self.seen = record.seq;
             }
         }
+        self.send_rows(socket).await?;
         if changed && self.watching {
             socket
                 .write(Frame::<Event>::Directory(self.directory()?))
@@ -353,7 +433,8 @@ impl Session {
         }
         tokio::select! {
             result = self.changes.changed() => { result?; Ok(None) }
-            event = self.live.recv() => match event {
+            changed = self.drafts.changed(), if self.rows.is_some() => { changed?; Ok(None) }
+            event = self.live.recv(), if self.rows.is_none() => match event {
                 Ok(delta) => Ok(Some(delta)),
                 Err(broadcast::error::RecvError::Lagged(_)) => Ok(None),
                 Err(e) => Err(e.into()),

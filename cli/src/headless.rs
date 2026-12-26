@@ -81,6 +81,7 @@ async fn control(
         Access::ExecApproval => {
             bail!("Use the one-shot exec approval flow")
         }
+        Access::Rows => bail!("JSON Lines clients receive events, not rows"),
         Access::Streaming if once => bail!("Watching requires --keep-alive"),
         Access::Control | Access::Streaming => {}
     }
@@ -304,6 +305,7 @@ pub async fn run(mut client: MachineClient, once: bool) -> Result<()> {
             update = client.next_update() => match update? {
                 Update::Event(event) => failed |= observe(&mut pending,event)?,
                 Update::Directory(list) => emit(json!({"type":"directory","directory":list}))?,
+                Update::Rows(_) | Update::Draft(_) => bail!("Unexpected rows"),
                 Update::Approval(prompt) => review(&mut client,&pending,prompt,&mut rx).await?,
             },
             line = rx.recv(), if !eof => {
