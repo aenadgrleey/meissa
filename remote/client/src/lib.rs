@@ -16,17 +16,18 @@
 //! ```
 mod actor;
 mod live;
+mod schema;
 mod storage;
 mod worker;
 
 pub use actor::Actor;
 pub use dialog_events::{
     DialogId, Segment,
-    rows::{Body, Key, MessageRow, Notice, Status, WAITING},
+    rows::{Body, Dialog, Key, MessageRow, Notice, Status, WAITING},
 };
 pub use live::Live;
 pub use meissa_core::{AgentSettings, MachineClient, ProviderInfo};
-pub use storage::{ALL, Agent, Dialog, Rows, Storage};
+pub use storage::{ALL, Agent, DialogSettings, Rows, Storage};
 
 use anyhow::Result;
 use std::path::PathBuf;

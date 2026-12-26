@@ -85,7 +85,7 @@ Both JSON Lines modes also accept a `request` containing a serialized [SDK reque
 {"id":"4","request":"List"}
 {"id":"5","request":{"Register":{"Agent":{"name":"writer","provider":"work","instructions":"Be brief."}}}}
 {"id":"6","request":{"ConfigureAgent":["writer",{"Model":"gpt-6.3-astra"}]}}
-{"id":"7","request":{"NewDialog":"writer"}}
+{"id":"7","request":{"CreateDialog":"writer"}}
 ```
 
 Authentication and refresh run asynchronously. Wait for sign-in before requesting a refresh. Use `{"request":{"WatchDirectory":true}}` in `--keep-alive` and keep stdin open to receive `{"type":"directory","directory":...}` snapshots without polling. Use `false` to unsubscribe. A one-shot client can query `List` later.

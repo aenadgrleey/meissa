@@ -503,7 +503,7 @@ async fn control_requests_work_in_process_and_via_a_persistent_socket() -> Resul
     let requests = [
         json!({"id":"reg","request":{"Register":{"Codex":{"name":"personal"}}}}),
         json!({"id":"agent","request":{"Register":{"Agent":{"name":"writer","provider":"personal","instructions":"before"}}}}),
-        json!({"id":"new","request":{"NewDialog":"writer"}}),
+        json!({"id":"new","request":{"CreateDialog":"writer"}}),
         json!({"id":"edit","request":{"ConfigureAgent":["writer",{"Model":"future-model"}]}}),
         json!({"id":"invalid","request":{"AnswerStarted":{}}}),
         json!({"id":"bad","request":"List","text":"not a send"}),

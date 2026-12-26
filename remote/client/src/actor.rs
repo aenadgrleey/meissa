@@ -1,47 +1,17 @@
 //! What a screen can ask for. Only Machine changes data, so every action needs
 //! a connection. When it returns, the rows it has changed are in the storage.
+//! Events of `schema/meissa.yaml` get their methods in `schema.rs`.
 use crate::worker::Handle;
-use anyhow::{Result, bail};
+use anyhow::Result;
 use dialog_events::DialogId;
-use meissa_core::{Interaction, ProfileCommand, Registration, Reply, Setting};
+use meissa_core::{Interaction, ProfileCommand, Registration, Setting};
 use std::path::PathBuf;
-use uuid::Uuid;
 
 #[derive(Clone)]
 pub struct Actor(pub(crate) Handle);
 
-/// Dialogs.
+/// The current segment of a dialog.
 impl Actor {
-    pub async fn create_dialog(&self, agent: impl Into<String>) -> Result<DialogId> {
-        match self.0.call(Interaction::NewDialog(agent.into())).await? {
-            Reply::Selected(id) => Ok(id),
-            other => bail!("Unexpected reply {other:?}"),
-        }
-    }
-
-    /// Queue a message and return its ID.
-    pub async fn send(&self, dialog: DialogId, text: impl Into<String>) -> Result<Uuid> {
-        match self.0.call(Interaction::Send(dialog, text.into())).await? {
-            Reply::Queued(id) => Ok(id),
-            other => bail!("Unexpected reply {other:?}"),
-        }
-    }
-
-    /// Stop the answer that is being written.
-    pub async fn cancel(&self, dialog: DialogId) -> Result<()> {
-        self.0.run(Interaction::Cancel(dialog)).await
-    }
-
-    pub async fn retry(&self, dialog: DialogId) -> Result<()> {
-        self.0.run(Interaction::Retry(dialog)).await
-    }
-
-    /// Queue a switch. The current agent summarizes the dialog for the next one.
-    pub async fn switch_agent(&self, dialog: DialogId, agent: impl Into<String>) -> Result<()> {
-        let agent = agent.into();
-        self.0.run(Interaction::SwitchAgent(dialog, agent)).await
-    }
-
     pub async fn set_profile(&self, dialog: DialogId, profile: impl Into<String>) -> Result<()> {
         self.set(dialog, Setting::Profile(profile.into())).await
     }

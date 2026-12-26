@@ -1,8 +1,10 @@
 //! Bind only commands exported by the domain event derives.
-use crate::{Directory, MachineClient, ProfileCommand, Registration, SessionEvent, Setting, Turn};
+use crate::{
+    Directory, MachineClient, ProfileCommand, Registration, SessionEvent, Setting, Turn, actions,
+};
 use anyhow::{Result, bail};
 use dialog_events::{
-    DialogEvent, DialogId, Segment, dialog_interactions,
+    DialogEvent, DialogId, dialog_interactions,
     rows::{Held, Key, Known},
     session_interactions,
 };
@@ -232,8 +234,9 @@ services! {
     Rows rows;
 }
 
-// Each derive contributes its public variants and typed method metadata.
-dialog_interactions!(session_interactions bindings);
+include!(concat!(env!("OUT_DIR"), "/schema.rs"));
+// The schema and each derive contribute their calls.
+schema_interactions!(dialog_interactions session_interactions bindings);
 
 /// Describe all operations, projections and wire schemas without opening a Machine.
 pub fn describe() -> Value {
@@ -271,7 +274,7 @@ mod tests {
         for (event, method, reply, access) in [
             ("Cancel", "dialogs.cancel", "Submitted", "control"),
             ("Retry", "dialogs.retry", "Submitted", "control"),
-            ("Message", "dialogs.send", "Queued", "control"),
+            ("Send", "dialogs.send", "Queued", "control"),
             (
                 "ResumeProvider",
                 "auth_profiles.resume",

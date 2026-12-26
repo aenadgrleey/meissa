@@ -28,3 +28,6 @@ provider-tests = { path = "../provider-tests" }
 segment-openai = { path = "../openai", features = ["local-test-server"] }
 tempfile = "3"
 tokio-tungstenite = "0.27"
+
+[build-dependencies]
+meissa-schema = { path = "../../schema" }

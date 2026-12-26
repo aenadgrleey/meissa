@@ -1,6 +1,7 @@
 //! A terminal cannot repaint what it has printed. This finds what to add to it.
 use meissa_client::{
-    Agent, Body, Connection, Dialog, DialogId, MessageRow, ProviderInfo, Rows, Status, WAITING,
+    Agent, AgentSettings, Body, Connection, Dialog, DialogId, MessageRow, ProviderInfo, Rows,
+    Status, WAITING,
 };
 use uuid::Uuid;
 
@@ -14,7 +15,7 @@ pub enum Change {
     SwitchQueued,
     Done,
     List {
-        dialogs: Vec<Dialog>,
+        dialogs: Vec<(Dialog, AgentSettings)>,
         agents: Vec<Agent>,
         profiles: Vec<ProviderInfo>,
     },

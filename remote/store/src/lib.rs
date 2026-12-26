@@ -3,7 +3,7 @@
 use anyhow::{Result, ensure};
 use dialog_events::{
     DialogId,
-    rows::{Batch, DialogRow, Held, Key, Known, MessageRow, Stretch},
+    rows::{Batch, Dialog, Held, Key, Known, MessageRow, Stretch},
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{collections::HashSet, fs::File, os::unix::fs::OpenOptionsExt, path::Path};
@@ -181,7 +181,7 @@ impl Store {
     }
 
     /// Oldest first.
-    pub fn dialogs(&self) -> Result<Vec<DialogRow>> {
+    pub fn dialogs(&self) -> Result<Vec<Dialog>> {
         self.db
             .prepare_cached("SELECT row FROM dialogs ORDER BY created")?
             .query_map([], |r| r.get::<_, String>(0))?
@@ -189,7 +189,7 @@ impl Store {
             .collect()
     }
 
-    pub fn dialog(&self, id: DialogId) -> Result<Option<DialogRow>> {
+    pub fn dialog(&self, id: DialogId) -> Result<Option<Dialog>> {
         let row: Option<String> = self
             .db
             .prepare_cached("SELECT row FROM dialogs WHERE id=?")?

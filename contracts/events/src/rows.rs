@@ -100,16 +100,13 @@ pub struct MessageRow {
     pub body: Body,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct DialogRow {
-    pub id: DialogId,
-    /// Dialogs are listed in this order.
-    pub created: i64,
-    pub segment: Segment,
-    /// The request being answered or summarized.
-    pub attempt: Option<EventId>,
-    /// Nothing runs until an explicit retry.
-    pub blocked: bool,
+include!(concat!(env!("OUT_DIR"), "/schema.rs"));
+
+impl Dialog {
+    /// An answer or a summary is on its way.
+    pub fn working(&self) -> bool {
+        self.attempt_id.is_some() && !self.blocked
+    }
 }
 
 /// The copy a Remote already has.
@@ -139,7 +136,7 @@ pub struct Batch {
     pub reset: bool,
     pub version: i64,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub dialogs: Vec<DialogRow>,
+    pub dialogs: Vec<Dialog>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub feeds: Vec<Feed>,
 }

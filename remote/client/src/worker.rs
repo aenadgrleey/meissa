@@ -233,7 +233,7 @@ impl State {
 
     fn writing(&self, dialog: DialogId, attempt: EventId) -> Result<bool> {
         let row = self.store.dialog(dialog)?;
-        Ok(row.is_some_and(|row| row.attempt == Some(attempt) && !row.blocked))
+        Ok(row.is_some_and(|row| row.attempt_id == Some(attempt) && !row.blocked))
     }
 
     /// The next page the windows of this dialog need: where it starts and its size.
@@ -453,10 +453,7 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dialog_events::{
-        Segment,
-        rows::{Batch, DialogRow},
-    };
+    use dialog_events::rows::{Batch, Dialog};
 
     #[test]
     fn unfinished_text_belongs_to_one_answer_and_has_no_gaps() -> Result<()> {
@@ -467,14 +464,12 @@ mod tests {
             Update::Rows(Batch {
                 epoch: (version == 1).then(|| "a".into()),
                 version,
-                dialogs: vec![DialogRow {
+                dialogs: vec![Dialog {
                     id: dialog,
                     created: 1,
-                    segment: Segment {
-                        id: DialogId::nil(),
-                        agent: "writer".into(),
-                    },
-                    attempt,
+                    segment: DialogId::nil(),
+                    agent: "writer".into(),
+                    attempt_id: attempt,
                     blocked,
                 }],
                 ..Default::default()

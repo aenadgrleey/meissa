@@ -4,6 +4,7 @@ use dialog_events::{DialogId, ProviderErrorKind, Segment};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
 use uuid::Uuid;
+mod actions;
 pub mod api;
 mod projection;
 mod socket;

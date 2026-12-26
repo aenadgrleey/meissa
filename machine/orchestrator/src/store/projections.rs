@@ -10,7 +10,7 @@ use dialog_segment::Message;
 use rusqlite::{Connection, Row, Transaction, params};
 
 // Bump when these tables or the reducer change. They are rebuilt from the journal.
-pub(super) const VERSION: i64 = 3;
+pub(super) const VERSION: i64 = 4;
 const TABLES: [&str; 7] = [
     "messages",
     "cancels",
@@ -21,21 +21,6 @@ const TABLES: [&str; 7] = [
     "provider_pauses",
 ];
 const SCHEMA: &str = "
-    CREATE TABLE dialogs (
-        id TEXT PRIMARY KEY, created INTEGER NOT NULL REFERENCES events(seq),
-        -- The last event that changed this row. A Remote asks for newer ones.
-        version INTEGER NOT NULL,
-        segment TEXT NOT NULL,
-        -- The request without a confirmed result.
-        attempt INTEGER REFERENCES events(seq), attempt_id TEXT,
-        -- The last answered request and its answer in this segment.
-        last_start INTEGER REFERENCES events(seq),
-        answer INTEGER REFERENCES events(seq), answer_id TEXT,
-        -- The event of the last summary.
-        summary TEXT,
-        blocked INTEGER NOT NULL DEFAULT 0,
-        stop_pending INTEGER NOT NULL DEFAULT 0);
-    CREATE INDEX dialog_versions ON dialogs(version);
     CREATE TABLE messages (
         seq INTEGER PRIMARY KEY REFERENCES events(seq), dialog TEXT NOT NULL REFERENCES dialogs(id),
         version INTEGER NOT NULL,
@@ -103,6 +88,7 @@ impl ProjectionStore {
         for table in TABLES {
             tx.execute_batch(&format!("DROP TABLE IF EXISTS {table}"))?;
         }
+        tx.execute_batch(super::schema::DIALOGS)?;
         tx.execute_batch(SCHEMA)?;
         let mut through = 0;
         loop {

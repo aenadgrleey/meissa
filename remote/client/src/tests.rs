@@ -133,7 +133,7 @@ async fn a_screen_sees_one_table_from_question_to_answer() -> Result<()> {
     let known = until(&mut dialogs, |list| !list.rows.is_empty())
         .await?
         .rows;
-    assert_eq!((known[0].id, known[0].working), (dialog, false));
+    assert_eq!((known[0].id, known[0].working()), (dialog, false));
     assert_eq!(client.storage.agents().get().await?.rows[0].name, "writer");
 
     let mut chat = client.storage.messages(dialog, 50);
@@ -146,7 +146,7 @@ async fn a_screen_sees_one_table_from_question_to_answer() -> Result<()> {
     })
     .await?;
     assert!(
-        until(&mut dialogs, |list| list.rows[0].working)
+        until(&mut dialogs, |list| list.rows[0].working())
             .await
             .is_ok()
     );
@@ -176,8 +176,9 @@ async fn a_screen_sees_one_table_from_question_to_answer() -> Result<()> {
             .is_err()
     );
     client.actor.set_model(dialog, Some("m".into())).await?;
-    let list = client.storage.dialogs().get().await?;
-    assert_eq!(list.rows[0].settings.model.as_deref(), Some("m"));
+    let list = client.storage.dialog_settings().get().await?.rows;
+    let own = list.iter().find(|s| s.dialog == dialog).unwrap();
+    assert_eq!(own.settings.model.as_deref(), Some("m"));
     task.abort();
     Ok(())
 }

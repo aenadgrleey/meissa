@@ -49,24 +49,27 @@ for operation in catalog["operations"].as_array().unwrap() {
 
 ## Add an interaction
 
-Mark a command on the [dialog event](../../contracts/events/src/lib.rs) or [session event](../../contracts/events/src/session.rs) itself. Write the public description as a `///` comment on the variant. The event derive reuses it for Rust method documentation and the `description` field of each operation in `meissa machine describe`. Multiple lines retain their Markdown formatting. For example, cancellation has the following declaration.
+The five basic dialog commands are declared in the [YAML schema](../../schema/README.md), which is a trial. For every other one, mark a command on the [dialog event](../../contracts/events/src/lib.rs) or [session event](../../contracts/events/src/session.rs) itself. Write the public description as a `///` comment on the variant. The event derive reuses it for Rust method documentation and the `description` field of each operation in `meissa machine describe`. Multiple lines retain their Markdown formatting. For example, clearing a pause has the following declaration.
 
 ```text
-/// Request cancellation of the active generation in this dialog.
+/// Clear the profile's send pause. Stopped dialogs still require an explicit retry.
 #[kind(command)]
 #[scope(owner_machine, remotes)]
 #[retention(durable)]
 #[interaction]
-Cancel,
+#[service(AuthProfiles)]
+#[method(resume)]
+#[input(ResumeProvider(name: String) => Uuid::nil(), (name))]
+ResumeProvider(String),
 ```
 
-The [event derive](../../contracts/event-derive/src/interaction.rs) exports only marked commands. The [client bindings](../../core/src/api.rs) generate the Rust method, named JSON decoder, argument schema, access mode and event construction. This example gives `sdk.dialogs().cancel(dialog)` and `{"call":"dialogs.cancel","args":{"dialog":"..."}}`. The dialog ID comes from the envelope target. The derive rejects interactions on facts and feedback.
+The [event derive](../../contracts/event-derive/src/interaction.rs) exports only marked commands. The [client bindings](../../core/src/api.rs) generate the Rust method, named JSON decoder, argument schema, access mode and event construction. This example gives `sdk.auth_profiles().resume(name)` and `{"call":"auth_profiles.resume","args":{"name":"..."}}`. The derive rejects interactions on facts and feedback.
 
-The bare marker uses the domain service and converts the variant name to snake case. For example, `DialogEvent::Cancel` becomes `dialogs.cancel`. The default reply is `Submitted`, which acknowledges submission and carries no value. Session commands share the service and reply specified by their group. The [reply declaration](../../core/src/api.rs) supplies the return type and decoder.
+The bare marker uses the domain service and converts the variant name to snake case. The default reply is `Submitted`, which acknowledges submission and carries no value. Session commands share the service and reply specified by their group. The [reply declaration](../../core/src/api.rs) supplies the return type and decoder.
 
-Use overrides only where the public contract differs. For example, `Message` uses `#[method(send)]` to keep the existing SDK spelling and `#[reply(Queued)]` to return a message ID. `ResumeProvider` belongs to `#[service(AuthProfiles)]`. Keep `#[access(ExecApproval)]` on calls that require the dedicated approval flow.
+Use overrides only where the public contract differs. For example, `ResumeProvider` belongs to `#[service(AuthProfiles)]`. Keep `#[access(ExecApproval)]` on calls that require the dedicated approval flow.
 
-Durable dialog commands go through the store's validation, journal and scheduling logic. New domain behavior still needs its validation and handling there. An ordinary command uses its named fields as arguments. Use `#[input(...)]` for a custom target or Machine-assigned fields. For example, `dialogs.send` takes a dialog and text. Machine generates the message ID once and returns it in the receipt.
+Durable dialog commands go through the store's validation, journal and scheduling logic. New domain behavior still needs its validation and handling there. An ordinary command uses its named fields as arguments. Use `#[input(...)]` for a custom target or Machine-assigned fields.
 
 Ephemeral session commands run in `Session::handle_session`. Add a match arm for each new one. The command itself has no replay record. It may produce durable effects. For example, refreshing a profile schedules a check and the resulting quota observation is persisted. An exec-enabled send records the message and keeps the approval channel local.
 

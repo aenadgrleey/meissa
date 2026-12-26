@@ -138,8 +138,17 @@ impl<V: View> InteractiveApp<V> {
             }
         }
         // Commands that change settings show the result as a whole.
+        let dialogs = storage.dialogs().get().await?.rows;
+        let settings = storage.dialog_settings().get().await?.rows;
         Ok(Change::List {
-            dialogs: storage.dialogs().get().await?.rows,
+            dialogs: dialogs
+                .into_iter()
+                .map(|dialog| {
+                    let own = settings.iter().find(|s| s.dialog == dialog.id);
+                    let own = own.map(|s| s.settings.clone()).unwrap_or_default();
+                    (dialog, own)
+                })
+                .collect(),
             agents: storage.agents().get().await?.rows,
             profiles: storage.profiles().get().await?.rows,
         })

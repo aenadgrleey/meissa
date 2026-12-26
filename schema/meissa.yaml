@@ -1,0 +1,57 @@
+# What Meissa stores and what a client can ask for.
+# The build generates Rust from this file. See README.md for the format.
+
+tables:
+  dialogs:
+    about: Every dialog, oldest first.
+    row: Dialog
+    load: whole
+    order: created
+    columns:
+      id: id
+      created: event
+      segment: id
+      agent: text
+      attempt_id: id?     # the request being answered or summarized
+      blocked: bool       # nothing runs until a retry
+    private:              # never leaves Machine
+      attempt: event?
+      last_start: event?  # the last answered request in this segment
+      answer: event?
+      answer_id: id?
+      summary: id?
+      stop_pending: bool
+
+events:
+  create_dialog:
+    from: client
+    about: Create a dialog with the specified agent and return its ID.
+    call: dialogs.create
+    fields: { agent: text }
+    reply: Selected
+
+  send:
+    from: client
+    about: Queue a message in the dialog and return its message ID.
+    call: dialogs.send
+    fields: { dialog: dialogs.id, text: text }
+    reply: Queued
+
+  switch_agent:
+    from: client
+    about: Queue an agent switch after earlier messages. The next agent may receive a summary of the conversation.
+    call: dialogs.switch_agent
+    fields: { dialog: dialogs.id, agent: text }
+    reply: SwitchQueued
+
+  cancel:
+    from: client
+    about: Request cancellation of the active generation in this dialog.
+    call: dialogs.cancel
+    fields: { dialog: dialogs.id }
+
+  retry:
+    from: client
+    about: Retry blocked work or check uncertain delivery without resending the pending request.
+    call: dialogs.retry
+    fields: { dialog: dialogs.id }

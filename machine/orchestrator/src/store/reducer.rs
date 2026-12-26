@@ -17,11 +17,11 @@ pub(super) fn reduce(tx: &Transaction<'_>, record: &Record) -> Result<()> {
     let cause = record.envelope.caused_by.map(|id| id.to_string());
     match &record.envelope.event {
         Event::Created(segment) => {
-            let segment = segment.id.to_string();
+            let (segment, agent) = (segment.id.to_string(), &segment.agent);
             run(
                 tx,
-                "INSERT INTO dialogs(id,created,version,segment) VALUES(?1,?2,?2,?3)",
-                params![dialog, seq, segment],
+                "INSERT INTO dialogs(id,created,version,segment,agent) VALUES(?1,?2,?2,?3,?4)",
+                params![dialog, seq, segment, agent],
             )?;
             run(
                 tx,
@@ -301,8 +301,9 @@ fn switch(tx: &Transaction<'_>, at: i64, dialog: &str, status: &str) -> Result<(
     )?;
     one(
         tx,
-        "UPDATE dialogs SET segment=?,attempt=NULL,attempt_id=NULL,last_start=NULL,
-         answer=NULL,answer_id=NULL,blocked=0,stop_pending=0 WHERE id=?",
+        "UPDATE dialogs SET segment=?1,attempt=NULL,attempt_id=NULL,last_start=NULL,
+         answer=NULL,answer_id=NULL,blocked=0,stop_pending=0,
+         agent=(SELECT agent FROM segment_bindings WHERE dialog=?2 AND segment=?1) WHERE id=?2",
         [&segment, dialog],
     )
 }

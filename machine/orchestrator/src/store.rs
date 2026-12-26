@@ -4,6 +4,7 @@ pub(crate) mod profiles;
 mod projections;
 mod reducer;
 mod rows;
+mod schema;
 
 pub(crate) use events::Entry;
 pub use events::EventStore;

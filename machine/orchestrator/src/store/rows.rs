@@ -1,12 +1,10 @@
 //! What changed for one Remote since it last looked. The version of a row is the
 //! journal position of the event that changed it, so nothing is tracked per
 //! Remote in the database. Rows are never deleted, only moved.
-use super::{EventStore, ProjectionStore, projections::VERSION};
+use super::{EventStore, ProjectionStore, projections::VERSION, schema};
 use crate::{DialogId, Segment};
 use anyhow::{Context, Result, bail, ensure};
-use dialog_events::rows::{
-    Batch, Body, DialogRow, Feed, Held, Key, Known, MessageRow, Status, Stretch, join,
-};
+use dialog_events::rows::{Batch, Body, Feed, Held, Key, Known, MessageRow, Status, Stretch, join};
 use rusqlite::{Connection, Row, params};
 use std::collections::BTreeMap;
 
@@ -112,7 +110,7 @@ impl ProjectionStore {
             }
             batch.epoch = Some(epoch);
         }
-        batch.dialogs = dialogs(&db, reader.list)?;
+        batch.dialogs = schema::dialogs(&db, reader.list)?;
         for (dialog, feed) in &mut reader.feeds {
             if (feed.version < version || !feed.pages.is_empty())
                 && let Some(change) = feed.read(&db, *dialog)?
@@ -162,32 +160,6 @@ impl Followed {
             gone,
         }))
     }
-}
-
-fn dialogs(db: &Connection, since: i64) -> Result<Vec<DialogRow>> {
-    let mut query = db.prepare_cached(
-        "SELECT d.id,d.created,d.segment,b.agent,d.attempt_id,d.blocked FROM dialogs d
-         JOIN segment_bindings b ON b.dialog=d.id AND b.segment=d.segment
-         WHERE d.version>? ORDER BY d.created",
-    )?;
-    let mut rows = query.query([since])?;
-    let mut out = Vec::new();
-    while let Some(row) = rows.next()? {
-        out.push(DialogRow {
-            id: row.get_ref(0)?.as_str()?.parse()?,
-            created: row.get(1)?,
-            segment: Segment {
-                id: row.get_ref(2)?.as_str()?.parse()?,
-                agent: row.get(3)?,
-            },
-            attempt: row
-                .get::<_, Option<String>>(4)?
-                .map(|id| id.parse())
-                .transpose()?,
-            blocked: row.get(5)?,
-        });
-    }
-    Ok(out)
 }
 
 fn changed(db: &Connection, dialog: &str, since: i64) -> Result<Vec<Key>> {

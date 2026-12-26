@@ -1,0 +1,234 @@
+//! Reads `meissa.yaml`. Everything written there is checked here, so a mistake
+//! stops the build and names its line.
+pub mod rust;
+
+use indexmap::IndexMap;
+use proc_macro2::TokenStream;
+use serde::Deserialize;
+use serde_saphyr::Spanned;
+use std::{path::Path, str::FromStr};
+
+const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/meissa.yaml");
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Schema {
+    pub tables: IndexMap<Name, Table>,
+    pub events: IndexMap<Name, Event>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Table {
+    pub about: String,
+    /// The name of one row in code.
+    pub row: String,
+    pub load: Load,
+    pub order: Spanned<Name>,
+    pub columns: IndexMap<Name, Spanned<Type>>,
+    #[serde(default)]
+    pub private: IndexMap<Name, Spanned<Type>>,
+}
+
+/// How a client gets the rows.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Load {
+    /// All of them, so there are no holes.
+    Whole,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Event {
+    pub from: From,
+    pub about: String,
+    /// Its name for programs that send JSON.
+    pub call: Spanned<Call>,
+    #[serde(default)]
+    pub fields: IndexMap<Name, Spanned<Type>>,
+    #[serde(default)]
+    pub reply: Reply,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum From {
+    Client,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+pub enum Reply {
+    /// With the ID of a dialog.
+    Selected,
+    /// With the ID of a message.
+    Queued,
+    SwitchQueued,
+    #[default]
+    Submitted,
+}
+
+/// A name that is safe in Rust and in SQL.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Hash)]
+#[serde(try_from = "String")]
+pub struct Name(pub String);
+
+impl TryFrom<String> for Name {
+    type Error = String;
+
+    fn try_from(name: String) -> Result<Self, String> {
+        let fits = name.starts_with(|c: char| c.is_ascii_lowercase())
+            && name
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+        match fits && syn::parse_str::<syn::Ident>(&name).is_ok() {
+            true => Ok(Self(name)),
+            false => Err(format!("`{name}` is not a snake_case name")),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(try_from = "String")]
+pub struct Call {
+    pub group: Name,
+    pub method: Name,
+}
+
+impl TryFrom<String> for Call {
+    type Error = String;
+
+    fn try_from(call: String) -> Result<Self, String> {
+        let (group, method) = call.split_once('.').ok_or("expected `group.method`")?;
+        Ok(Self {
+            group: group.to_owned().try_into()?,
+            method: method.to_owned().try_into()?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(try_from = "String")]
+pub struct Type {
+    pub kind: Kind,
+    /// Written with a question mark.
+    pub optional: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Kind {
+    Id,
+    Text,
+    Bool,
+    /// A position in the journal of Machine.
+    Event,
+    /// `table.id`
+    Row(String),
+}
+
+impl TryFrom<String> for Type {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
+        let bare = text.strip_suffix('?');
+        let kind = match bare.unwrap_or(&text) {
+            "id" => Kind::Id,
+            "text" => Kind::Text,
+            "bool" => Kind::Bool,
+            "event" => Kind::Event,
+            other => match other.strip_suffix(".id") {
+                Some(table) => Kind::Row(table.into()),
+                None => {
+                    return Err(format!(
+                        "unknown type `{other}`, expected id, text, bool, event or TABLE.id"
+                    ));
+                }
+            },
+        };
+        Ok(Self {
+            kind,
+            optional: bare.is_some(),
+        })
+    }
+}
+
+impl FromStr for Schema {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let schema: Self = serde_saphyr::from_str(text).map_err(|e| e.to_string())?;
+        schema.check()?;
+        Ok(schema)
+    }
+}
+
+impl Schema {
+    fn check(&self) -> Result<(), String> {
+        for (name, table) in &self.tables {
+            let id = table.columns.get(&Name("id".into()));
+            if id.is_none_or(|t| t.value.kind != Kind::Id || t.value.optional) {
+                return Err(format!("table `{}` needs a column `id: id`", name.0));
+            }
+            if !table.columns.contains_key(&table.order.value) {
+                return Err(at(&table.order, "no such column to order by"));
+            }
+            for (column, ty) in &table.private {
+                if table.columns.contains_key(column) {
+                    return Err(at(ty, &format!("`{}` is already a column", column.0)));
+                }
+            }
+            for (column, ty) in table.columns.iter().chain(&table.private) {
+                if column.0 == "version" {
+                    return Err(at(ty, "every table already has a `version`"));
+                }
+                self.check_type(ty)?;
+            }
+        }
+        let mut calls = std::collections::HashSet::new();
+        for event in self.events.values() {
+            let Call { group, method } = &event.call.value;
+            if !calls.insert((&group.0, &method.0)) {
+                return Err(at(&event.call, "another event has this call"));
+            }
+            for ty in event.fields.values() {
+                self.check_type(ty)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn check_type(&self, ty: &Spanned<Type>) -> Result<(), String> {
+        match &ty.value.kind {
+            Kind::Row(table) if !self.tables.contains_key(&Name(table.clone())) => {
+                Err(at(ty, &format!("no such table `{table}`")))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+fn at<T>(value: &Spanned<T>, problem: &str) -> String {
+    format!("line {}: {problem}", value.referenced.line())
+}
+
+/// Call this from `build.rs`, then include `schema.rs` from `OUT_DIR`.
+pub fn build(part: fn(&Schema) -> TokenStream) {
+    println!("cargo::rerun-if-changed={FILE}");
+    let made = std::fs::read_to_string(FILE)
+        .map_err(|e| e.to_string())
+        .and_then(|text| text.parse())
+        .and_then(|schema| rust::format(part(&schema)));
+    let out = std::env::var_os("OUT_DIR").expect("run this from build.rs");
+    let result = made.and_then(|code| {
+        std::fs::write(Path::new(&out).join("schema.rs"), code).map_err(|e| e.to_string())
+    });
+    if let Err(error) = result {
+        println!(
+            "cargo::error=meissa.yaml: {}",
+            error.replace('\n', "\ncargo::error=")
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -474,7 +474,8 @@ mod tests {
             .providers
             .add("local", ProviderConfig::OpenAi { account: None })?;
         session.agents.add("writer", "local", "")?;
-        let Reply::Selected(id) = session.dispatch(Interaction::NewDialog("writer".into()))? else {
+        let Reply::Selected(id) = session.dispatch(Interaction::CreateDialog("writer".into()))?
+        else {
             anyhow::bail!("Expected a selected dialog");
         };
         let before = *store.subscribe().borrow();
@@ -514,7 +515,8 @@ mod tests {
             .add("local", ProviderConfig::OpenAi { account: None })?;
         client.agents.add("writer", "local", "")?;
         let mut create = || -> Result<Uuid> {
-            let Reply::Selected(id) = client.dispatch(Interaction::NewDialog("writer".into()))?
+            let Reply::Selected(id) =
+                client.dispatch(Interaction::CreateDialog("writer".into()))?
             else {
                 anyhow::bail!("Expected a selected dialog");
             };

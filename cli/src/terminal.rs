@@ -1,7 +1,7 @@
 //! Temporary line-oriented view. Only this adapter knows about slash commands and stdout.
 use anyhow::{Context, Result, bail};
 use meissa_client::{
-    Agent, Body, Connection, Dialog, MessageRow, Notice, ProviderInfo, Rows, Status,
+    Agent, AgentSettings, Body, Connection, Dialog, MessageRow, Notice, ProviderInfo, Rows, Status,
 };
 use meissa_interactive::{Change, Intent, ProfileCommand, Registration, Setting, View, happened};
 use meissa_sdk::machine::{ProviderError, pauses_provider};
@@ -232,7 +232,11 @@ impl<W: Write> PlainTerminal<W> {
         self.out.flush()
     }
 
-    fn list(&mut self, dialogs: Vec<Dialog>, agents: Vec<Agent>) -> io::Result<()> {
+    fn list(
+        &mut self,
+        dialogs: Vec<(Dialog, AgentSettings)>,
+        agents: Vec<Agent>,
+    ) -> io::Result<()> {
         for Agent { name, settings } in agents {
             writeln!(
                 self.out,
@@ -242,15 +246,15 @@ impl<W: Write> PlainTerminal<W> {
                 settings.instructions
             )?;
         }
-        for dialog in dialogs {
+        for (dialog, settings) in dialogs {
             writeln!(
                 self.out,
                 "Dialog {} agent {} profile {} model {} instructions {:?}",
                 dialog.id,
-                dialog.segment.agent,
-                dialog.settings.profile.as_deref().unwrap_or("[missing]"),
-                dialog.settings.model.as_deref().unwrap_or("default"),
-                dialog.settings.instructions
+                dialog.agent,
+                settings.profile.as_deref().unwrap_or("[missing]"),
+                settings.model.as_deref().unwrap_or("default"),
+                settings.instructions
             )?;
         }
         Ok(())

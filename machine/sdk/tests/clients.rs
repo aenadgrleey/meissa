@@ -44,7 +44,10 @@ async fn embedded_and_socket_clients_control_the_same_machine() -> Result<()> {
         accepted?;
         let mut remote = remote?;
         assert!(remote.has_agents);
-        let Reply::Selected(id) = remote.request(Request::NewDialog("writer".into())).await? else {
+        let Reply::Selected(id) = remote
+            .request(Request::CreateDialog("writer".into()))
+            .await?
+        else {
             bail!("expected a new dialog")
         };
         let created = local.next_event().await?;

@@ -171,44 +171,25 @@ pub enum DialogEvent {
     #[retention(durable)]
     SendStopped,
 
-    /// Create a dialog with the specified agent and return its ID.
     #[kind(command)]
     #[scope(owner_machine, remotes)]
     #[retention(durable)]
-    #[interaction]
-    #[method(create)]
-    #[reply(Selected)]
-    #[input(NewDialog(agent: String) => Uuid::new_v4(), (Segment { id: Uuid::new_v4(), agent }))]
     Created(Segment),
-    /// Queue an agent switch after earlier messages. The next agent may receive a summary of the conversation.
     #[kind(command)]
     #[scope(owner_machine, remotes)]
     #[retention(durable)]
-    #[interaction]
-    #[method(switch_agent)]
-    #[reply(SwitchQueued)]
-    #[input(SwitchAgent(dialog: DialogId, agent: String) => dialog, (Segment { id: Uuid::new_v4(), agent }))]
     Switch(Segment),
-    /// Queue a message in the dialog and return its message ID.
     #[kind(command)]
     #[scope(owner_machine, remotes)]
     #[retention(durable)]
-    #[interaction]
-    #[method(send)]
-    #[reply(Queued)]
-    #[input(Send(dialog: DialogId, text: String) => dialog, (Uuid::new_v4(), text))]
     Message(Uuid, String),
-    /// Request cancellation of the active generation in this dialog.
     #[kind(command)]
     #[scope(owner_machine, remotes)]
     #[retention(durable)]
-    #[interaction]
     Cancel,
-    /// Retry blocked work or check uncertain delivery without resending the pending request.
     #[kind(command)]
     #[scope(owner_machine, remotes)]
     #[retention(durable)]
-    #[interaction]
     Retry,
     /// Clear the profile's send pause. Stopped dialogs still require an explicit retry.
     #[kind(command)]
